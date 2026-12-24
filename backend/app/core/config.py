@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from functools import lru_cache
 from typing import Annotated, Literal
+from urllib.parse import urlparse
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -16,6 +17,7 @@ JwtAlgorithm = Literal["HS256", "HS384", "HS512"]
 MIN_JWT_SECRET_LENGTH = 32
 _ALLOWED_POSTGRES_SCHEMES = ("postgresql+asyncpg://",)
 _ALLOWED_TEST_SCHEMES = ("postgresql+asyncpg://", "sqlite+aiosqlite://")
+_ALLOWED_HTTP_SCHEMES = ("http", "https")
 
 
 class Settings(BaseSettings):
@@ -55,6 +57,14 @@ class Settings(BaseSettings):
     jwt_algorithm: JwtAlgorithm = "HS256"
     access_token_expire_minutes: int = Field(default=30, ge=1, le=1440)
     jwt_issuer: str = "agentflow-api"
+
+    # Model Providers (Ollama)
+    ollama_base_url: str = Field(
+        default="http://127.0.0.1:11434",
+        description="Base URL of the local or trusted Ollama service.",
+    )
+    ollama_connect_timeout_seconds: float = Field(default=5.0, ge=0.5, le=60.0)
+    ollama_timeout_seconds: float = Field(default=120.0, ge=1.0, le=600.0)
 
     @field_validator("cors_origins", mode="before")
     @classmethod
@@ -104,6 +114,21 @@ class Settings(BaseSettings):
                 f"AGENTFLOW_JWT_SECRET_KEY must be at least {MIN_JWT_SECRET_LENGTH} characters long"
             )
         return value
+
+    @field_validator("ollama_base_url")
+    @classmethod
+    def validate_ollama_base_url(cls, value: str) -> str:
+        raw = value.strip().rstrip("/")
+        parsed = urlparse(raw)
+        if parsed.scheme not in _ALLOWED_HTTP_SCHEMES or not parsed.hostname:
+            raise ValueError("AGENTFLOW_OLLAMA_BASE_URL must be a valid http:// or https:// URL")
+        if parsed.username or parsed.password:
+            raise ValueError("AGENTFLOW_OLLAMA_BASE_URL must not contain embedded credentials")
+        if parsed.query or parsed.fragment:
+            raise ValueError(
+                "AGENTFLOW_OLLAMA_BASE_URL must not contain query strings or fragments"
+            )
+        return raw
 
     @model_validator(mode="after")
     def validate_database_url(self) -> Settings:

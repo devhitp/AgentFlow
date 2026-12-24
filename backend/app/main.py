@@ -14,8 +14,21 @@ from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.db.session import DatabaseManager
+from app.providers import ModelProvider, OllamaClient, OllamaProvider
 
 logger = logging.getLogger(__name__)
+
+
+def _build_providers(settings: Settings) -> dict[str, ModelProvider]:
+    """Instantiate reusable provider clients managed by the application lifecycle."""
+    ollama_client = OllamaClient(
+        base_url=settings.ollama_base_url,
+        timeout_seconds=settings.ollama_timeout_seconds,
+        connect_timeout_seconds=settings.ollama_connect_timeout_seconds,
+    )
+    return {
+        "ollama": OllamaProvider(ollama_client),
+    }
 
 
 @asynccontextmanager
@@ -23,6 +36,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Handle application startup and shutdown lifecycle events."""
     settings: Settings = app.state.settings
     db_manager: DatabaseManager = app.state.db
+    providers: dict[str, ModelProvider] = app.state.providers
     logger.info(
         "Starting %s v%s (environment=%s, debug=%s)",
         settings.app_name,
@@ -33,11 +47,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        for provider in providers.values():
+            await provider.close()
         await db_manager.dispose()
         logger.info("Shutting down %s", settings.app_name)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    providers: dict[str, ModelProvider] | None = None,
+) -> FastAPI:
     """Create and configure a FastAPI application instance."""
     resolved_settings = settings or get_settings()
     configure_logging(resolved_settings.log_level)
@@ -50,6 +70,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = resolved_settings
     app.state.db = DatabaseManager(resolved_settings)
+    app.state.providers = (
+        providers if providers is not None else _build_providers(resolved_settings)
+    )
 
     if resolved_settings.cors_origins:
         app.add_middleware(

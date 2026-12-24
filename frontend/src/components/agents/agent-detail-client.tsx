@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Play } from "lucide-react";
 
 import { AgentDeleteDialog } from "@/components/agents/agent-delete-dialog";
 import { AgentForm } from "@/components/agents/agent-form";
@@ -133,7 +133,15 @@ export function AgentDetailClient({ agentId }: AgentDetailClientProps) {
           <p className="mt-1 font-mono text-[11px] text-muted-foreground">id: {agent.id}</p>
         </div>
 
-        <AgentDeleteDialog agentName={agent.name} onConfirm={handleDelete} />
+        <div className="flex flex-wrap items-center gap-2">
+          <Button asChild size="sm">
+            <Link href={`/agents/${agent.id}/playground`}>
+              <Play className="h-3.5 w-3.5" aria-hidden="true" />
+              Open Playground
+            </Link>
+          </Button>
+          <AgentDeleteDialog agentName={agent.name} onConfirm={handleDelete} />
+        </div>
       </div>
 
       {savedNotice ? (

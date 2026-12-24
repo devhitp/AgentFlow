@@ -1,0 +1,253 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { AlertCircle, CheckCircle2, Clock, History, Loader2, RefreshCw } from "lucide-react";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ApiClientError, executionsApi } from "@/lib/api-client";
+import type { ExecutionRecord, ExecutionStatus } from "@/types/execution";
+
+const HISTORY_PAGE_SIZE = 10;
+
+interface ExecutionHistoryPanelProps {
+  agentId: string;
+  refreshToken: number;
+}
+
+function formatDuration(ms: number | null): string {
+  if (ms === null) return "—";
+  if (ms < 1000) return `${ms} ms`;
+  return `${(ms / 1000).toFixed(2)} s`;
+}
+
+function formatTimestamp(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function truncatePreview(text: string | null, maxLen = 110): string {
+  if (!text) return "—";
+  const singleLine = text.replace(/\s+/g, " ").trim();
+  if (singleLine.length <= maxLen) return singleLine;
+  return `${singleLine.slice(0, maxLen)}…`;
+}
+
+function StatusBadge({ status }: { status: ExecutionStatus }) {
+  if (status === "succeeded") {
+    return (
+      <Badge variant="accent" className="text-[10px]">
+        <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+        Succeeded
+      </Badge>
+    );
+  }
+  if (status === "failed") {
+    return (
+      <Badge
+        variant="outline"
+        className="border-red-500/30 bg-red-500/10 text-[10px] text-red-700 dark:text-red-300"
+      >
+        <AlertCircle className="h-3 w-3" aria-hidden="true" />
+        Failed
+      </Badge>
+    );
+  }
+  if (status === "running") {
+    return (
+      <Badge variant="neutral" className="text-[10px]">
+        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+        Running
+      </Badge>
+    );
+  }
+  return (
+    <Badge variant="outline" className="text-[10px]">
+      <Clock className="h-3 w-3" aria-hidden="true" />
+      Pending
+    </Badge>
+  );
+}
+
+export function ExecutionHistoryPanel({ agentId, refreshToken }: ExecutionHistoryPanelProps) {
+  const [items, setItems] = useState<ExecutionRecord[]>([]);
+  const [total, setTotal] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const loadHistory = useCallback(async () => {
+    setLoading(true);
+    setErrorMessage(null);
+    try {
+      const response = await executionsApi.listByAgent(agentId, {
+        limit: HISTORY_PAGE_SIZE,
+        offset,
+      });
+      setItems(response.items);
+      setTotal(response.total);
+    } catch (error) {
+      setErrorMessage(
+        error instanceof ApiClientError ? error.message : "Failed to load execution history."
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [agentId, offset]);
+
+  useEffect(() => {
+    let active = true;
+    executionsApi
+      .listByAgent(agentId, {
+        limit: HISTORY_PAGE_SIZE,
+        offset,
+      })
+      .then((response) => {
+        if (!active) return;
+        setItems(response.items);
+        setTotal(response.total);
+        setErrorMessage(null);
+      })
+      .catch((error) => {
+        if (!active) return;
+        setErrorMessage(
+          error instanceof ApiClientError ? error.message : "Failed to load execution history."
+        );
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [agentId, offset, refreshToken]);
+
+  const hasPrev = offset > 0;
+  const hasNext = offset + items.length < total;
+
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-start justify-between gap-4 space-y-0 pb-4">
+        <div className="space-y-1">
+          <CardTitle className="flex items-center gap-2">
+            <History className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+            Execution History
+          </CardTitle>
+          <CardDescription>
+            Persisted single-turn runs scoped strictly to your account.
+          </CardDescription>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="h-7 px-2.5 text-xs"
+          onClick={() => void loadHistory()}
+          disabled={loading}
+        >
+          <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} aria-hidden="true" />
+          Refresh
+        </Button>
+      </CardHeader>
+
+      <CardContent className="space-y-4">
+        {loading && items.length === 0 ? (
+          <div className="space-y-2" aria-busy="true">
+            {Array.from({ length: 3 }).map((_, idx) => (
+              <div key={idx} className="h-16 w-full animate-pulse rounded-md bg-muted" />
+            ))}
+          </div>
+        ) : errorMessage ? (
+          <div
+            role="alert"
+            className="rounded-md border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300"
+          >
+            {errorMessage}
+          </div>
+        ) : items.length === 0 ? (
+          <div className="rounded-md border border-dashed border-border bg-muted/20 px-6 py-10 text-center">
+            <p className="text-sm font-medium text-foreground">No executions yet</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Send a message in the Playground to create the first execution record.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <ul className="divide-y divide-border rounded-md border border-border">
+              {items.map((record) => (
+                <li key={record.id} className="space-y-2 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusBadge status={record.status} />
+                      <Badge variant="outline" className="font-mono text-[10px]">
+                        {record.model_name}
+                      </Badge>
+                    </div>
+                    <div className="flex items-center gap-3 font-mono text-[11px] text-muted-foreground">
+                      <span>{formatDuration(record.total_duration_ms)}</span>
+                      <span>{formatTimestamp(record.created_at)}</span>
+                    </div>
+                  </div>
+
+                  <div className="grid gap-1.5 text-xs">
+                    <p className="text-muted-foreground">
+                      <span className="font-medium text-foreground">Input:</span>{" "}
+                      {truncatePreview(record.input_message)}
+                    </p>
+                    {record.status === "failed" ? (
+                      <p className="text-red-600 dark:text-red-400">
+                        <span className="font-medium">Error:</span>{" "}
+                        {record.error_message ?? record.error_code ?? "Execution failed"}
+                      </p>
+                    ) : (
+                      <p className="text-muted-foreground">
+                        <span className="font-medium text-foreground">Output:</span>{" "}
+                        {truncatePreview(record.output_message)}
+                      </p>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span>
+                Showing {offset + 1}–{offset + items.length} of {total}
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 px-2.5 text-xs"
+                  disabled={!hasPrev || loading}
+                  onClick={() => setOffset((prev) => Math.max(0, prev - HISTORY_PAGE_SIZE))}
+                >
+                  Previous
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 px-2.5 text-xs"
+                  disabled={!hasNext || loading}
+                  onClick={() => setOffset((prev) => prev + HISTORY_PAGE_SIZE)}
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

@@ -6,6 +6,13 @@ import type {
   ApiErrorEnvelope,
   UserProfile,
 } from "@/types/agent";
+import type {
+  AgentRunResult,
+  ExecutionListResponse,
+  ExecutionRecord,
+  InstalledModelsResponse,
+  ProviderStatus,
+} from "@/types/execution";
 
 export class ApiClientError extends Error {
   readonly status: number;
@@ -120,6 +127,49 @@ export const agentsApi = {
   delete(agentId: string): Promise<void> {
     return apiRequest<void>(`/api/agents/${encodeURIComponent(agentId)}`, {
       method: "DELETE",
+    });
+  },
+};
+
+export const providersApi = {
+  ollamaStatus(): Promise<ProviderStatus> {
+    return apiRequest<ProviderStatus>("/api/providers/ollama/status", {
+      method: "GET",
+    });
+  },
+
+  ollamaModels(): Promise<InstalledModelsResponse> {
+    return apiRequest<InstalledModelsResponse>("/api/providers/ollama/models", {
+      method: "GET",
+    });
+  },
+};
+
+export const executionsApi = {
+  runAgent(agentId: string, message: string): Promise<AgentRunResult> {
+    return apiRequest<AgentRunResult>(`/api/agents/${encodeURIComponent(agentId)}/run`, {
+      method: "POST",
+      body: JSON.stringify({ message }),
+    });
+  },
+
+  listByAgent(
+    agentId: string,
+    params: { limit?: number; offset?: number } = {}
+  ): Promise<ExecutionListResponse> {
+    const search = new URLSearchParams();
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    if (params.offset !== undefined) search.set("offset", String(params.offset));
+    const query = search.toString();
+    return apiRequest<ExecutionListResponse>(
+      `/api/agents/${encodeURIComponent(agentId)}/executions${query ? `?${query}` : ""}`,
+      { method: "GET" }
+    );
+  },
+
+  get(executionId: string): Promise<ExecutionRecord> {
+    return apiRequest<ExecutionRecord>(`/api/executions/${encodeURIComponent(executionId)}`, {
+      method: "GET",
     });
   },
 };

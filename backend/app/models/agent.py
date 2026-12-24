@@ -25,6 +25,7 @@ from app.core.providers import get_supported_provider_ids
 from app.db.base import Base
 
 if TYPE_CHECKING:
+    from app.models.execution import AgentExecution
     from app.models.user import User
 
 MAX_AGENT_NAME_LENGTH = 120
@@ -104,6 +105,10 @@ class Agent(Base):
     )
 
     owner: Mapped[User] = relationship(back_populates="agents")
+    executions: Mapped[list[AgentExecution]] = relationship(
+        back_populates="agent",
+        cascade="all, delete-orphan",
+    )
 
     def __repr__(self) -> str:
         return (

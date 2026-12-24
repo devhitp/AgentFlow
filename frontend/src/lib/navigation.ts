@@ -101,15 +101,15 @@ export const PLATFORM_READINESS_ITEMS: ReadinessItem[] = [
   {
     id: "agent-registry",
     name: "Agent Registry",
-    detail: "Authenticated owner-scoped CRUD & provider config (Ollama)",
+    detail: "Authenticated owner-scoped CRUD & provider config",
     state: "ready",
     stageLabel: "Sprint 2",
   },
   {
     id: "inference",
     name: "Ollama Runtime",
-    detail: "Local LLM inference and model adapter layer",
-    state: "planned",
+    detail: "Local LLM chat execution, model discovery, Playground & history",
+    state: "ready",
     stageLabel: "Sprint 3",
   },
   {

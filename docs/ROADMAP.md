@@ -2,10 +2,10 @@
 
 | Sprint | Focus | Status | Key Objectives & Deliverables |
 | --- | --- | --- | --- |
-| **Sprint 0** | Project Foundation | Complete | Monorepo structure, FastAPI (`GET /health`), Next.js App Router + Tailwind + shadcn/ui shell, core docs, initial Git commit (`c5d90d9`). |
-| **Sprint 1** | Database & Auth Foundation | Complete | Async SQLAlchemy 2.x (`asyncpg`), Alembic (`0001_create_users_table`), `User` model, Argon2id, PyJWT, `/api/v1/auth/{register,login,me}` (`d51ffc2`). |
-| **Sprint 2** | Agent Creation & Configuration | Complete | `Agent` model & migration `0002_create_agents_table`, provider registry (`ollama`), owner-scoped `AgentService` & CRUD APIs, HttpOnly cookie BFF bridge, `/login` and `/agents` UI. |
-| **Sprint 3** | Local LLM Inference (Ollama) | Planned | Ollama runtime adapter, model discovery, readiness checks, single-agent test run endpoint. |
+| **Sprint 0** | Project Foundation | Complete | Monorepo, FastAPI (`GET /health`), Next.js App Router + Tailwind + shadcn/ui shell (`c5d90d9`). |
+| **Sprint 1** | Database & Auth Foundation | Complete | Async SQLAlchemy 2.x (`asyncpg`), Alembic (`0001_create_users_table`), Argon2id, PyJWT, `/api/v1/auth/*` (`d51ffc2`). |
+| **Sprint 2** | Agent Creation & Configuration | Complete | `Agent` model (`0002_create_agents_table`), owner-scoped CRUD APIs, HttpOnly BFF bridge, `/login` & `/agents` UI (`21864a9`). |
+| **Sprint 3** | Local LLM Integration & Execution | Complete | Provider abstraction, Ollama native client (`/api/version`, `/api/tags`, `/api/chat`), `agent_executions` (`0003`), execution service & APIs, Playground & history UI. |
 | **Sprint 4** | Tool Registry & Sandboxed Execution | Planned | Typed tool schemas, safe built-in utilities, permission policies, tool audit logs. |
 | **Sprint 5** | Workflow Specs & Graph Engine (LangGraph) | Planned | Declarative multi-agent graph schema, LangGraph compiler/runner, dry-run validation. |
 | **Sprint 6** | Async Execution (Redis & Celery) | Planned | Job broker, background workers, retries/timeouts/cancellation, run state machine. |

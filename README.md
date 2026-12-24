@@ -4,87 +4,39 @@
 
 Official repository: https://github.com/devhitp/AgentFlow.git
 
-AgentFlow is an AI engineering platform designed to help developers and teams create, configure, execute, monitor, and evaluate intelligent AI agents and multi-agent workflows.
+AgentFlow is an AI engineering platform for creating, configuring, executing, monitoring, and evaluating AI agents and multi-agent workflows — powered locally by Ollama.
 
 ## Current Development Status
 
-**Sprint 2 — Agent Creation & Configuration (Implemented)**
+**Sprint 3 — Local LLM Integration & Agent Execution (Implemented)**
 
-Implemented across Sprint 0–2:
-- **Sprint 0:** Monorepo structure (`frontend/`, `backend/`, `docs/`), FastAPI app factory, `GET /health`, Next.js App Router + Tailwind + shadcn/ui shell.
-- **Sprint 1:** SQLAlchemy 2.x async (`asyncpg`), Alembic migrations (`0001_create_users_table`), `User` model, Argon2id password hashing, PyJWT access tokens, `/api/v1/auth/{register,login,me}`.
-- **Sprint 2:**
-  - `Agent` ORM model (`agents` table with FK to `users.id`, indexed `owner_id`, explicit DB `CheckConstraint`s, timezone-aware timestamps) and Alembic migration `0002_create_agents_table`.
-  - Modular model provider registry (`app/core/providers.py`) supporting `ollama` initially (no LLM calls or API keys stored).
-  - Strictly owner-scoped `AgentService` returning uniform `404` responses when an agent does not exist or belongs to another user.
-  - Authenticated CRUD API under `/api/v1/agents` with bounded pagination (`limit`/`offset`) and strict Pydantic validation (`extra="forbid"`).
-  - Frontend HttpOnly cookie BFF session bridge (`/api/auth/*`, `/api/agents/*`) — JWTs are never stored in `localStorage`.
-  - Frontend Account (`/login`) and Agents management UI (`/agents`, `/agents/new`, `/agents/[id]`) with validation, loading, empty, error states, editing, and delete confirmation.
-
-Deferred to later sprints:
-- Actual LLM inference and Ollama runtime calls (Sprint 3)
-- Tool registry and execution (Sprint 4)
-- Multi-agent LangGraph orchestration (Sprint 5)
-- Async Redis/Celery workers & run traces (Sprint 6–7)
-- `pgvector` knowledge base & evaluations (Sprint 8–9)
-- Refresh-token rotation & Docker packaging
+- **Sprint 0:** Monorepo (`frontend/`, `backend/`, `docs/`), FastAPI factory, `GET /health`, Next.js App Router + Tailwind + shadcn/ui shell.
+- **Sprint 1:** SQLAlchemy 2.x async (`asyncpg`), Alembic (`0001_create_users_table`), `User` model, Argon2id hashing, PyJWT access tokens, `/api/v1/auth/*`.
+- **Sprint 2:** `Agent` model & migration (`0002_create_agents_table`), owner-scoped CRUD APIs under `/api/v1/agents`, HttpOnly cookie BFF bridge, `/login` & `/agents` UI.
+- **Sprint 3:**
+  - Modular provider abstraction (`backend/app/providers/`) with reusable async `httpx` client lifecycle management.
+  - Native Ollama integration (`GET /api/version`, `GET /api/tags`, `POST /api/chat` with `stream=false`, `temperature`, `num_predict`).
+  - `agent_executions` persistence model & migration (`0003_create_agent_executions_table`).
+  - Authenticated endpoints for Ollama status, installed models, agent execution, and owner-scoped execution history.
+  - Frontend **Agent Playground** (`/agents/[id]/playground`) with live connectivity & model availability indicators, real inference output, metadata, and paginated execution history.
 
 ## Technology Stack
 
 | Layer | Technologies |
 | --- | --- |
 | Frontend | Next.js 16 (App Router), TypeScript, Tailwind CSS 4, shadcn/ui, Lucide Icons, HttpOnly BFF route handlers |
-| Backend | Python 3.11+, FastAPI, Pydantic / pydantic-settings, SQLAlchemy 2.x Async, asyncpg, Alembic, PyJWT, argon2-cffi, Uvicorn |
-| Testing & QA | Pytest, pytest-asyncio, httpx2, aiosqlite (isolated fallback), Ruff, ESLint, TypeScript (`tsc --noEmit`) |
-| Database | PostgreSQL (schema verified offline; live local PostgreSQL verification pending) |
-
-## Repository Structure
-
-```text
-AgentFlow/
-├── backend/
-│   ├── alembic/
-│   │   ├── env.py
-│   │   ├── script.py.mako
-│   │   └── versions/
-│   │       ├── 0001_create_users_table.py
-│   │       └── 0002_create_agents_table.py
-│   ├── alembic.ini
-│   ├── app/
-│   │   ├── api/
-│   │   │   ├── deps.py                # DbSession, AuthService, AgentService, CurrentUser
-│   │   │   ├── router.py              # /health and /api/v1/{auth,agents}
-│   │   │   └── routes/ (health.py, auth.py, agents.py)
-│   │   ├── core/ (config.py, errors.py, logging.py, providers.py, security.py)
-│   │   ├── db/ (base.py, session.py)
-│   │   ├── models/ (user.py, agent.py)
-│   │   ├── schemas/ (agent.py, auth.py, error.py, health.py, user.py)
-│   │   ├── services/ (agent.py, auth.py, health.py)
-│   │   └── main.py
-│   ├── tests/ (conftest.py, test_health.py, test_database.py, test_auth.py, test_agents.py)
-│   └── pyproject.toml
-├── frontend/
-│   └── src/
-│       ├── app/
-│       │   ├── api/ (auth/{register,login,logout,me}, agents, agents/[id])
-│       │   ├── agents/ (page.tsx, new/page.tsx, [id]/page.tsx)
-│       │   ├── login/page.tsx
-│       │   └── page.tsx
-│       ├── components/ (agents/, auth/, dashboard/, layout/, ui/)
-│       ├── lib/ (api-client.ts, config.ts, navigation.ts, providers.ts, server/backend.ts, utils.ts)
-│       └── types/ (agent.ts, navigation.ts)
-├── docs/ (PRD.md, ARCHITECTURE.md, ROADMAP.md, DEVELOPMENT.md)
-├── .env.example
-├── .gitignore
-└── README.md
-```
+| Backend | Python 3.11+, FastAPI, Pydantic, SQLAlchemy 2.x Async, asyncpg, Alembic, httpx, PyJWT, argon2-cffi, Uvicorn |
+| Local LLM | Ollama native HTTP API (`http://127.0.0.1:11434`) |
+| Testing & QA | Pytest, pytest-asyncio, httpx2, aiosqlite (isolated fallback), Ruff, ESLint, TypeScript |
+| Database | PostgreSQL (schema verified offline; live PostgreSQL verification pending) |
 
 ## Quick Start
 
-1. Configure `.env` from `.env.example` (generate a >= 32-char `AGENTFLOW_JWT_SECRET_KEY`).
-2. Start PostgreSQL 15+ and run `alembic upgrade head` in `backend/`.
-3. Run backend: `uvicorn app.main:app --reload --host 127.0.0.1 --port 8000`.
-4. Run frontend: `cd frontend && npm install && npm run dev`.
-5. Open `http://localhost:3000/login` to register/sign in, then manage agents at `http://localhost:3000/agents`.
+1. Copy `.env.example` to `.env`, configure `AGENTFLOW_DATABASE_URL`, generate a >= 32-char `AGENTFLOW_JWT_SECRET_KEY`, and verify `AGENTFLOW_OLLAMA_BASE_URL` (default `http://127.0.0.1:11434`).
+2. Start Ollama and pull a small local model (for example `ollama pull phi3:mini`).
+3. Apply migrations in `backend/`: `alembic upgrade head`.
+4. Start backend: `uvicorn app.main:app --reload --host 127.0.0.1 --port 8000`.
+5. Start frontend: `cd frontend && npm install && npm run dev`.
+6. Sign in at `http://localhost:3000/login`, create an agent at `/agents`, and click **Open Playground**.
 
-See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for full Windows PostgreSQL setup, migration commands, BFF cookie configuration, and testing instructions.
+See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for Ollama setup, troubleshooting, PostgreSQL configuration, and testing instructions.

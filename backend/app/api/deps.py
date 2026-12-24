@@ -1,4 +1,4 @@
-"""Reusable FastAPI dependencies for configuration, database sessions, and authentication."""
+"""Reusable FastAPI dependencies for configuration, DB sessions, providers, and auth."""
 
 from __future__ import annotations
 
@@ -13,8 +13,10 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.db.session import DatabaseManager
 from app.models.user import User
+from app.providers.base import ModelProvider
 from app.services.agent import AgentService
 from app.services.auth import AuthService
+from app.services.execution import AgentExecutionService
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -31,6 +33,18 @@ async def get_db_session(request: Request) -> AsyncIterator[AsyncSession]:
         yield session
 
 
+def get_providers(request: Request) -> dict[str, ModelProvider]:
+    """Return registered model providers stored on the FastAPI app state."""
+    return request.app.state.providers
+
+
+def get_ollama_provider(
+    providers: Annotated[dict[str, ModelProvider], Depends(get_providers)],
+) -> ModelProvider:
+    """Return the configured Ollama ModelProvider instance."""
+    return providers["ollama"]
+
+
 def get_auth_service(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     settings: Annotated[Settings, Depends(get_app_settings)],
@@ -44,6 +58,19 @@ def get_agent_service(
 ) -> AgentService:
     """Construct an AgentService bound to the current request's DB session."""
     return AgentService(session=session)
+
+
+def get_execution_service(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    agent_service: Annotated[AgentService, Depends(get_agent_service)],
+    providers: Annotated[dict[str, ModelProvider], Depends(get_providers)],
+) -> AgentExecutionService:
+    """Construct an AgentExecutionService bound to the current session and providers."""
+    return AgentExecutionService(
+        session=session,
+        agent_service=agent_service,
+        providers=providers,
+    )
 
 
 async def get_current_user(
@@ -64,4 +91,6 @@ async def get_current_user(
 DbSession = Annotated[AsyncSession, Depends(get_db_session)]
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 AgentServiceDep = Annotated[AgentService, Depends(get_agent_service)]
+ExecutionServiceDep = Annotated[AgentExecutionService, Depends(get_execution_service)]
+OllamaProviderDep = Annotated[ModelProvider, Depends(get_ollama_provider)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
