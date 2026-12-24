@@ -74,6 +74,15 @@ class Settings(BaseSettings):
     tool_max_output_bytes: int = Field(default=8192, ge=256, le=65536)
     tool_max_context_bytes: int = Field(default=32768, ge=1024, le=262144)
 
+    # Workflow Orchestration Limits (LangGraph)
+    workflow_max_nodes: int = Field(default=20, ge=2, le=100)
+    workflow_max_edges: int = Field(default=40, ge=1, le=200)
+    workflow_max_agent_steps: int = Field(default=20, ge=1, le=100)
+    workflow_max_duration_seconds: float = Field(default=300.0, ge=1.0, le=1800.0)
+    workflow_max_input_bytes: int = Field(default=16384, ge=256, le=131072)
+    workflow_max_state_bytes: int = Field(default=65536, ge=1024, le=524288)
+    workflow_recursion_limit: int = Field(default=40, ge=5, le=200)
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def parse_cors_origins(cls, value: object) -> list[str]:

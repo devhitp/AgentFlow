@@ -24,8 +24,7 @@ export const NAVIGATION_SECTIONS: NavSection[] = [
         label: "Workflows",
         href: "/workflows",
         icon: "workflow",
-        status: "planned",
-        plannedSprint: "S5",
+        status: "active",
       },
       {
         id: "tools",
@@ -114,9 +113,9 @@ export const PLATFORM_READINESS_ITEMS: ReadinessItem[] = [
   },
   {
     id: "orchestration",
-    name: "LangGraph & Workers",
-    detail: "Stateful multi-agent execution via Redis and Celery",
-    state: "planned",
-    stageLabel: "Sprint 5 & 6",
+    name: "LangGraph Engine",
+    detail: "Stateful DAG workflows, conditional routing & step persistence",
+    state: "ready",
+    stageLabel: "Sprint 5",
   },
 ];

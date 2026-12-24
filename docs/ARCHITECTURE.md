@@ -1,118 +1,79 @@
 # AgentFlow — System Architecture
 
-## 1. High-Level Architecture (Sprint 4)
+## 1. High-Level Architecture (Sprint 5)
 
 ```text
 ┌──────────────────────────────┐   Same-origin JSON   ┌──────────────────────────────┐
-│  Browser (UI & Playground)   │ ───────────────────► │  Next.js App Router (BFF)    │
-│  /login, /agents/[id],       │ ◄─────────────────── │  /api/auth/*, /api/agents/*  │
-│  /agents/[id]/playground     │  HttpOnly Cookie     │  /api/tools, /api/providers/*│
-└──────────────────────────────┘                      │  /api/executions/*           │
-                                                      └──────────────┬───────────────┘
+│  Browser (Workflows & UI)    │ ───────────────────► │  Next.js App Router (BFF)    │
+│  /workflows, /workflows/new  │ ◄─────────────────── │  /api/workflows/*            │
+│  /workflows/[id]/run         │  HttpOnly Cookie     │  /api/workflow-executions/*  │
+│  .../executions/[execId]     │                      │  (plus auth/agents/tools)    │
+└──────────────────────────────┘                      └──────────────┬───────────────┘
                                                                      │ Bearer JWT
                                                                      ▼
                                                       ┌──────────────────────────────┐
                                                       │  FastAPI Backend             │
-                                                      │  AgentExecutionService       │
-                                                      │   ├── ToolBindingService     │
-                                                      │   ├── ToolRegistry           │
-                                                      │   ├── ToolExecutor (bounded) │
-                                                      │   └── ModelProvider (Ollama) │
+                                                      │  WorkflowDefinitionService   │
+                                                      │  WorkflowExecutionService    │
+                                                      │   ├── WorkflowValidationSvc  │
+                                                      │   ├── LangGraph Compiler     │
+                                                      │   ├── WorkflowNodeExecutor   │
+                                                      │   └── AgentExecutionService  │
                                                       └──────┬───────────────┬───────┘
-                                                             │ asyncpg       │ httpx (reused pool)
+                                                             │ asyncpg       │ httpx
                                                              ▼               ▼
                                               ┌──────────────────┐   ┌──────────────────┐
                                               │  PostgreSQL      │   │  Ollama API      │
-                                              │  users (0001)    │   │  /api/version    │
-                                              │  agents (0002)   │   │  /api/tags       │
-                                              │  agent_executions│   │  /api/chat       │
-                                              │  tool_bindings   │   │  (tools / calls) │
-                                              │  exec_tool_calls │   └──────────────────┘
+                                              │  0001..0004      │   │  /api/version    │
+                                              │  workflows       │   │  /api/tags       │
+                                              │  workflow_nodes  │   │  /api/chat       │
+                                              │  workflow_edges  │   └──────────────────┘
+                                              │  wf_executions   │
+                                              │  workflow_steps  │
                                               └──────────────────┘
 ```
 
-## 2. Tool Architecture (`backend/app/tools/`)
+## 2. LangGraph Orchestration (`backend/app/workflows/`)
 
-- `schemas.py`: `ToolDefinition`, `ToolCallRequest`, `ToolExecutionResult`, `ToolPermission`, `ToolCallStatus`.
-- `base.py`: `Tool` Protocol and `build_tool_definition()`.
-- `registry.py`: `ToolRegistry` enforcing unique tool names, deterministic listing, and explicit registration via `create_default_registry()` (zero dynamic imports).
-- `builtin/calculator.py`: Safe `ast.parse(..., mode="eval")` arithmetic evaluator supporting `+`, `-`, `*`, `/`, `%`, unary `+`/`-`, and parentheses. Enforces max length (`200`), max AST nodes (`64`), finite numeric bounds (`1e15`), and rejects division/modulo by zero and unsupported syntax. No `eval`/`exec`.
-- `builtin/datetime_tool.py`: Returns current server UTC date/time (`utc_iso`, `timezone: "UTC"`, `date`, `time`).
-- `executor.py`: `ToolExecutor` validates (1) registry membership, (2) agent allowlist permission, (3) argument byte size, (4) strict Pydantic schema (`extra="forbid"`), (5) bounded `asyncio.wait_for` execution timeout, (6) sanitized error handling, and (7) output byte size.
+- `schemas.py`: Strict Pydantic models (`extra="forbid"`) for workflow nodes, edges, conditions, configs, runs, and responses.
+- `state.py`: JSON-serializable `WorkflowState` `TypedDict` (no ORM objects, sessions, or HTTP clients).
+- `routing.py`: Safe template parser/resolver (`{{input.message}}`, `{{steps.<node_key>.output}}`) and deterministic conditional routing DSL (`equals`, `not_equals`, `contains`, `not_empty`, explicit `is_default`). Zero `eval`/`exec`.
+- `validation.py`: `WorkflowValidationService` checks node/edge limits, unique keys, single `start`, `end` presence, no self-loops, cycle detection (Kahn's topological sort), forward reachability from `start`, backward reachability to `end`, unambiguous routing/priorities, ancestor-only template references, and owned/active agents.
+- `persistence.py`: `WorkflowPersistenceService` commits execution and step records immediately at each boundary.
+- `executor.py`: `WorkflowNodeExecutor` resolves node prompts, enforces `max_agent_steps` and `max_state_bytes`, delegates directly to `AgentExecutionService.run_agent()`, links `agent_execution_id`, and persists step results immediately.
+- `compiler.py`: `LangGraphWorkflowCompiler` builds a fresh `StateGraph(WorkflowState)` mapping `start` → `START`, `end` → `END`, agent nodes → async handlers, and edges → normal or conditional LangGraph edges.
 
-## 3. Persistence & Migrations
+## 3. Database Schema (Migration `0005_create_workflows_tables`)
 
-Migration `0004_add_agent_tools_and_tool_calls.py` chains from `0003_create_agent_executions_table`:
+- `workflows`: UUID PK, indexed `owner_id` FK (`users.id CASCADE`), `name`, `description`, `is_active`, timestamps.
+- `workflow_nodes`: UUID PK, `workflow_id` FK (`CASCADE`), unique `(workflow_id, node_key)`, `node_type` (`start`/`agent`/`end`), nullable `agent_id` FK (`agents.id SET NULL`), `config` (`JSON`).
+- `workflow_edges`: UUID PK, `workflow_id` FK (`CASCADE`), `source_node_key`, `target_node_key` (`<>` check), `condition` (`JSON`), `priority` (`>= 0`).
+- `workflow_executions`: UUID PK, `workflow_id` FK (`CASCADE`), `owner_id` FK (`CASCADE`), `status` (`pending`/`running`/`succeeded`/`failed`/`cancelled`), `input_json`, `output_json`, `current_node_key`, `total_nodes`, `completed_nodes`, sanitized `error_code`/`error_message`, `duration_ms`, timestamps, composite index `ix_wf_executions_owner_wf_created`.
+- `workflow_steps`: UUID PK, `workflow_execution_id` FK (`CASCADE`), `node_key`, `agent_id` FK (`SET NULL`), `agent_execution_id` FK (`agent_executions.id SET NULL`), `sequence_number` (`>= 1`), `status` (`running`/`succeeded`/`failed`), `input_json`, `output_json`, `duration_ms`, sanitized errors, timestamps, composite index `ix_workflow_steps_exec_seq`.
 
-### `agent_tool_bindings`
-- `id` (`UUID`, PK)
-- `agent_id` (`UUID`, FK `agents.id ON DELETE CASCADE`, indexed)
-- `tool_name` (`VARCHAR(64)`, not null, `length(trim(tool_name)) > 0`)
-- `enabled` (`BOOLEAN`, not null, server default `true`)
-- `created_at`, `updated_at` (`TIMESTAMPTZ`)
-- Unique constraint: `uq_agent_tool_bindings_agent_tool (agent_id, tool_name)`
-
-### `agent_execution_tool_calls`
-- `id` (`UUID`, PK)
-- `execution_id` (`UUID`, FK `agent_executions.id ON DELETE CASCADE`, indexed)
-- `agent_id` (`UUID`, FK `agents.id ON DELETE CASCADE`, indexed)
-- `owner_id` (`UUID`, FK `users.id ON DELETE CASCADE`, indexed)
-- `round_number` (`INTEGER`, `>= 1`), `sequence_number` (`INTEGER`, `>= 1`)
-- `tool_name` (`VARCHAR(64)`, not null)
-- `arguments_json` (`TEXT`, not null, bounded JSON)
-- `status` (`VARCHAR(20)`, `succeeded` / `failed`)
-- `output_json` (`TEXT`, nullable, bounded JSON)
-- `error_code` (`VARCHAR(64)`), `error_message` (`VARCHAR(500)`)
-- `duration_ms` (`INTEGER`, `>= 0`)
-- `created_at` (`TIMESTAMPTZ`)
-- Composite index: `ix_agent_exec_tool_calls_exec_seq (execution_id, sequence_number)`
-
-## 4. Tool-Call Orchestration Lifecycle
-
-`AgentExecutionService.run_agent`:
-1. Verify agent ownership (`404`), active status (`400`), supported provider (`400`), and installed model (`400`).
-2. Load explicitly enabled tool names from `agent_tool_bindings` intersected with `ToolRegistry`.
-3. Create `AgentExecution` (`pending` → `running`).
-4. For `round_number` in `1..AGENTFLOW_TOOL_MAX_ROUNDS`:
-   - Enforce conversation context size (`AGENTFLOW_TOOL_MAX_CONTEXT_BYTES`).
-   - Send messages + enabled tool definitions (omitted if empty) to the provider.
-   - Accumulate token and duration metrics.
-   - If `tool_calls` is empty: mark execution `succeeded`, commit, and return.
-   - Enforce `AGENTFLOW_TOOL_MAX_CALLS_PER_EXECUTION`.
-   - Append assistant message containing `tool_calls`.
-   - Execute each call via `ToolExecutor`, persist `AgentExecutionToolCall` immediately, and append `role="tool"` JSON result message.
-5. If rounds are exhausted without a final response, fail cleanly with `tool_round_limit_exceeded`.
-6. Any `AppError`, `ProviderError`, `CancelledError`, or unexpected error marks the execution `failed` with sanitized error metadata (never left stuck in `running`).
-
-## 5. Server-Enforced Safety Limits
+## 4. Workflow Safety Limits
 
 | Env Variable | Default | Purpose |
 | --- | --- | --- |
-| `AGENTFLOW_TOOL_MAX_ROUNDS` | `5` | Max provider round-trips with tool calls |
-| `AGENTFLOW_TOOL_MAX_CALLS_PER_EXECUTION` | `10` | Max individual tool invocations per run |
-| `AGENTFLOW_TOOL_DEFAULT_TIMEOUT_SECONDS` | `5.0` | Upper bound on per-tool timeout |
-| `AGENTFLOW_TOOL_MAX_ARGUMENT_BYTES` | `8192` | Max serialized argument payload size |
-| `AGENTFLOW_TOOL_MAX_OUTPUT_BYTES` | `8192` | Max serialized tool output size |
-| `AGENTFLOW_TOOL_MAX_CONTEXT_BYTES` | `32768` | Max conversation payload sent per round |
+| `AGENTFLOW_WORKFLOW_MAX_NODES` | `20` | Max nodes in a workflow definition |
+| `AGENTFLOW_WORKFLOW_MAX_EDGES` | `40` | Max edges in a workflow definition |
+| `AGENTFLOW_WORKFLOW_MAX_AGENT_STEPS` | `20` | Max executed agent steps per run |
+| `AGENTFLOW_WORKFLOW_MAX_DURATION_SECONDS` | `300` | Wall-clock timeout per workflow run |
+| `AGENTFLOW_WORKFLOW_MAX_INPUT_BYTES` | `16384` | Max workflow input message size |
+| `AGENTFLOW_WORKFLOW_MAX_STATE_BYTES` | `65536` | Max accumulated workflow state/output bytes |
+| `AGENTFLOW_WORKFLOW_RECURSION_LIMIT` | `40` | LangGraph `recursion_limit` passed to `ainvoke` |
 
-## 6. API Endpoints
+## 5. API Endpoints
 
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
-| `GET` | `/health` | Public | Service health check |
-| `POST` | `/api/v1/auth/{register,login}` | Public | Registration & JWT login |
-| `GET` | `/api/v1/auth/me` | Bearer | Current user profile |
-| `POST/GET` | `/api/v1/agents` | Bearer | Create / list owned agents |
-| `GET/PATCH/DELETE` | `/api/v1/agents/{agent_id}` | Bearer | Read / update / delete owned agent |
-| `GET` | `/api/v1/tools` | Bearer | List registered tools & schemas |
-| `GET` | `/api/v1/agents/{agent_id}/tools` | Bearer | List tool bindings for owned agent |
-| `PUT` | `/api/v1/agents/{agent_id}/tools` | Bearer | Update tool bindings for owned agent |
-| `GET` | `/api/v1/providers/ollama/{status,models}` | Bearer | Ollama status & installed models |
-| `POST` | `/api/v1/agents/{agent_id}/run` | Bearer | Run agent with bounded tool orchestration |
-| `GET` | `/api/v1/agents/{agent_id}/executions` | Bearer | Paginated execution history with `tool_calls` |
-| `GET` | `/api/v1/executions/{execution_id}` | Bearer | Single execution with `tool_calls` |
+| `POST/GET` | `/api/v1/workflows` | Bearer | Create / paginated list of owned workflows |
+| `GET/PATCH/DELETE` | `/api/v1/workflows/{workflow_id}` | Bearer | Read / update / delete owned workflow |
+| `POST` | `/api/v1/workflows/{workflow_id}/run` | Bearer | Compile & invoke LangGraph DAG |
+| `GET` | `/api/v1/workflows/{workflow_id}/executions` | Bearer | Paginated execution history |
+| `GET` | `/api/v1/workflow-executions/{execution_id}` | Bearer | Execution detail with steps |
+| `GET` | `/api/v1/workflow-executions/{execution_id}/steps` | Bearer | Ordered step list |
 
-## 7. Security Limitations & Model Compatibility
-- Tool calling depends on the underlying LLM supporting native structured `tool_calls`. Plain-text mentions of a tool name are never treated as tool calls.
-- Locally installed `phi3:mini` and `moondream:latest` only advertise `completion` (and `vision`), not `tools`.
-- No sandboxed code execution, shell access, or outbound HTTP tools exist in Sprint 4.
+## 6. Checkpointing & Recovery Limitations
+- Each run executes a fresh compiled `StateGraph` with JSON-serializable state and persists every completed step immediately to SQLAlchemy.
+- Durable process-crash resume via a persistent PostgreSQL LangGraph checkpointer is **not** implemented in Sprint 5 and is planned for a future sprint.

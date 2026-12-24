@@ -115,6 +115,7 @@ def test_alembic_configuration_and_offline_postgres_sql(
     script = ScriptDirectory.from_config(cfg)
     revisions = [rev.revision for rev in script.walk_revisions()]
     assert revisions == [
+        "0005_create_workflows_tables",
         "0004_add_agent_tools_and_tool_calls",
         "0003_create_agent_executions_table",
         "0002_create_agents_table",
@@ -128,11 +129,18 @@ def test_alembic_configuration_and_offline_postgres_sql(
     assert "CREATE TABLE agent_executions" in generated_sql
     assert "CREATE TABLE agent_tool_bindings" in generated_sql
     assert "CREATE TABLE agent_execution_tool_calls" in generated_sql
+    assert "CREATE TABLE workflows" in generated_sql
+    assert "CREATE TABLE workflow_nodes" in generated_sql
+    assert "CREATE TABLE workflow_edges" in generated_sql
+    assert "CREATE TABLE workflow_executions" in generated_sql
+    assert "CREATE TABLE workflow_steps" in generated_sql
     assert "UUID NOT NULL" in generated_sql
     assert "CREATE UNIQUE INDEX ix_users_email ON users (email)" in generated_sql
     assert "CREATE INDEX ix_agents_owner_id ON agents (owner_id)" in generated_sql
     assert "CREATE INDEX ix_agent_executions_owner_agent_created" in generated_sql
     assert "CREATE INDEX ix_agent_exec_tool_calls_exec_seq" in generated_sql
+    assert "CREATE INDEX ix_wf_executions_owner_wf_created" in generated_sql
+    assert "CREATE INDEX ix_workflow_steps_exec_seq" in generated_sql
     assert "FOREIGN KEY(owner_id) REFERENCES users (id) ON DELETE CASCADE" in generated_sql
     assert "FOREIGN KEY(agent_id) REFERENCES agents (id) ON DELETE CASCADE" in generated_sql
     assert "TIMESTAMP WITH TIME ZONE" in generated_sql
@@ -143,6 +151,11 @@ def test_alembic_configuration_and_offline_postgres_sql(
         "agent_executions",
         "agent_tool_bindings",
         "agent_execution_tool_calls",
+        "workflows",
+        "workflow_nodes",
+        "workflow_edges",
+        "workflow_executions",
+        "workflow_steps",
     }.issubset(Base.metadata.tables.keys())
 
 
@@ -155,7 +168,7 @@ def test_alembic_online_upgrade_and_downgrade_roundtrip(tmp_path: Path) -> None:
     cfg.set_main_option("sqlalchemy.url", f"sqlite+aiosqlite:///{db_file.as_posix()}")
 
     command.upgrade(cfg, "head")
-    command.downgrade(cfg, "0003_create_agent_executions_table")
+    command.downgrade(cfg, "0004_add_agent_tools_and_tool_calls")
     command.upgrade(cfg, "head")
     command.downgrade(cfg, "base")
     command.upgrade(cfg, "head")

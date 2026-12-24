@@ -1,4 +1,4 @@
-"""Reusable FastAPI dependencies for configuration, DB sessions, providers, tools, and auth."""
+"""Reusable FastAPI dependencies for DB sessions, providers, tools, workflows, and auth."""
 
 from __future__ import annotations
 
@@ -18,8 +18,11 @@ from app.services.agent import AgentService
 from app.services.auth import AuthService
 from app.services.execution import AgentExecutionService, ExecutionLimits
 from app.services.tools import ToolBindingService
+from app.services.workflow_definition import WorkflowDefinitionService
+from app.services.workflow_execution import WorkflowExecutionService, WorkflowRunLimits
 from app.tools.executor import ToolExecutor
 from app.tools.registry import ToolRegistry
+from app.workflows.validation import WorkflowValidationLimits, WorkflowValidationService
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -112,6 +115,51 @@ def get_execution_service(
     )
 
 
+def get_workflow_validator(
+    settings: Annotated[Settings, Depends(get_app_settings)],
+) -> WorkflowValidationService:
+    """Construct a WorkflowValidationService configured from Settings."""
+    return WorkflowValidationService(
+        WorkflowValidationLimits(
+            max_nodes=settings.workflow_max_nodes,
+            max_edges=settings.workflow_max_edges,
+        )
+    )
+
+
+def get_workflow_definition_service(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    validator: Annotated[WorkflowValidationService, Depends(get_workflow_validator)],
+) -> WorkflowDefinitionService:
+    """Construct a WorkflowDefinitionService bound to the current request."""
+    return WorkflowDefinitionService(session=session, validator=validator)
+
+
+def get_workflow_execution_service(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    definition_service: Annotated[
+        WorkflowDefinitionService, Depends(get_workflow_definition_service)
+    ],
+    validator: Annotated[WorkflowValidationService, Depends(get_workflow_validator)],
+    agent_execution_service: Annotated[AgentExecutionService, Depends(get_execution_service)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
+) -> WorkflowExecutionService:
+    """Construct a WorkflowExecutionService backed by LangGraph and AgentExecutionService."""
+    return WorkflowExecutionService(
+        session=session,
+        definition_service=definition_service,
+        validator=validator,
+        agent_execution_service=agent_execution_service,
+        limits=WorkflowRunLimits(
+            max_agent_steps=settings.workflow_max_agent_steps,
+            max_duration_seconds=settings.workflow_max_duration_seconds,
+            max_input_bytes=settings.workflow_max_input_bytes,
+            max_state_bytes=settings.workflow_max_state_bytes,
+            recursion_limit=settings.workflow_recursion_limit,
+        ),
+    )
+
+
 async def get_current_user(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)],
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
@@ -133,5 +181,11 @@ AgentServiceDep = Annotated[AgentService, Depends(get_agent_service)]
 ToolRegistryDep = Annotated[ToolRegistry, Depends(get_tool_registry)]
 ToolBindingServiceDep = Annotated[ToolBindingService, Depends(get_tool_binding_service)]
 ExecutionServiceDep = Annotated[AgentExecutionService, Depends(get_execution_service)]
+WorkflowDefinitionServiceDep = Annotated[
+    WorkflowDefinitionService, Depends(get_workflow_definition_service)
+]
+WorkflowExecutionServiceDep = Annotated[
+    WorkflowExecutionService, Depends(get_workflow_execution_service)
+]
 OllamaProviderDep = Annotated[ModelProvider, Depends(get_ollama_provider)]
 CurrentUser = Annotated[User, Depends(get_current_user)]

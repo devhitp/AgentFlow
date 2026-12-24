@@ -18,6 +18,15 @@ import type {
   ToolBindingUpdate,
   ToolListResponse,
 } from "@/types/tool";
+import type {
+  Workflow,
+  WorkflowCreateInput,
+  WorkflowExecution,
+  WorkflowExecutionListResponse,
+  WorkflowListResponse,
+  WorkflowStep,
+  WorkflowUpdateInput,
+} from "@/types/workflow";
 
 export class ApiClientError extends Error {
   readonly status: number;
@@ -195,5 +204,81 @@ export const executionsApi = {
     return apiRequest<ExecutionRecord>(`/api/executions/${encodeURIComponent(executionId)}`, {
       method: "GET",
     });
+  },
+};
+
+export const workflowsApi = {
+  list(params: { limit?: number; offset?: number } = {}): Promise<WorkflowListResponse> {
+    const search = new URLSearchParams();
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    if (params.offset !== undefined) search.set("offset", String(params.offset));
+    const query = search.toString();
+    return apiRequest<WorkflowListResponse>(`/api/workflows${query ? `?${query}` : ""}`, {
+      method: "GET",
+    });
+  },
+
+  get(workflowId: string): Promise<Workflow> {
+    return apiRequest<Workflow>(`/api/workflows/${encodeURIComponent(workflowId)}`, {
+      method: "GET",
+    });
+  },
+
+  create(payload: WorkflowCreateInput): Promise<Workflow> {
+    return apiRequest<Workflow>("/api/workflows", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  update(workflowId: string, payload: WorkflowUpdateInput): Promise<Workflow> {
+    return apiRequest<Workflow>(`/api/workflows/${encodeURIComponent(workflowId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  delete(workflowId: string): Promise<void> {
+    return apiRequest<void>(`/api/workflows/${encodeURIComponent(workflowId)}`, {
+      method: "DELETE",
+    });
+  },
+
+  run(workflowId: string, message: string): Promise<WorkflowExecution> {
+    return apiRequest<WorkflowExecution>(
+      `/api/workflows/${encodeURIComponent(workflowId)}/run`,
+      {
+        method: "POST",
+        body: JSON.stringify({ message }),
+      }
+    );
+  },
+
+  listExecutions(
+    workflowId: string,
+    params: { limit?: number; offset?: number } = {}
+  ): Promise<WorkflowExecutionListResponse> {
+    const search = new URLSearchParams();
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    if (params.offset !== undefined) search.set("offset", String(params.offset));
+    const query = search.toString();
+    return apiRequest<WorkflowExecutionListResponse>(
+      `/api/workflows/${encodeURIComponent(workflowId)}/executions${query ? `?${query}` : ""}`,
+      { method: "GET" }
+    );
+  },
+
+  getExecution(executionId: string): Promise<WorkflowExecution> {
+    return apiRequest<WorkflowExecution>(
+      `/api/workflow-executions/${encodeURIComponent(executionId)}`,
+      { method: "GET" }
+    );
+  },
+
+  getExecutionSteps(executionId: string): Promise<WorkflowStep[]> {
+    return apiRequest<WorkflowStep[]>(
+      `/api/workflow-executions/${encodeURIComponent(executionId)}/steps`,
+      { method: "GET" }
+    );
   },
 };

@@ -16,24 +16,26 @@ AgentFlow is an AI Agent Management and Orchestration Platform for developers an
 - `Agent` model (`0002_create_agents_table`), owner-scoped CRUD under `/api/v1/agents`, HttpOnly cookie BFF session bridge, `/login` and `/agents` pages.
 
 ### Sprint 3 — Local LLM Integration & Agent Execution
-- Provider abstraction (`ModelProvider`) with Ollama native HTTP API (`GET /api/version`, `GET /api/tags`, `POST /api/chat`).
-- Persistent execution history (`agent_executions`) and authenticated Agent Playground (`/agents/[id]/playground`).
+- Provider abstraction (`ModelProvider`) with Ollama native HTTP API, `agent_executions` (`0003`), Agent Playground (`/agents/[id]/playground`).
 
 ### Sprint 4 — Tool Calling & Agent Execution Engine
-- **FR-4.1:** Explicit tool registry (`ToolRegistry`) with normalized `Tool` protocol and zero dynamic module imports.
-- **FR-4.2:** Safe read-only built-in tools: `calculator` (AST arithmetic without `eval`/`exec`) and `current_datetime` (UTC ISO-8601).
-- **FR-4.3:** Persistent per-agent tool permission bindings (`agent_tool_bindings`) with strict ownership checks; disabled tools are never sent to the model or executed.
-- **FR-4.4:** Ollama provider extension supporting `tools` definitions, strict `tool_calls` parsing, and `role="tool"` result messages.
-- **FR-4.5:** Bounded orchestration loop enforcing server-side round, call-count, timeout, argument-size, output-size, and context-size limits.
-- **FR-4.6:** Persistent tool-call audit records (`agent_execution_tool_calls`) linked to executions with round/sequence order, validated arguments, status, sanitized output/error, and duration.
-- **FR-4.7:** Frontend tool permission panel on `/agents/[id]`, distinct tool-call/result cards and execution summary in Playground, and expandable tool-call sequences in Execution History.
+- Explicit `ToolRegistry`, safe read-only built-ins (`calculator`, `current_datetime`), `agent_tool_bindings` & `agent_execution_tool_calls` (`0004`), bounded multi-round orchestration, Authorized Tools UI.
 
-## 3. Planned Capabilities (Sprint 5–11)
-- Multi-agent LangGraph orchestration, Redis/Celery async workers, streaming traces, `pgvector` RAG memory, evaluations, auth hardening, and Docker packaging.
+### Sprint 5 — Multi-Agent Orchestration with LangGraph
+- **FR-5.1:** Persistent DAG workflow definitions (`workflows`, `workflow_nodes`, `workflow_edges`).
+- **FR-5.2:** Strict DAG validation (unique keys, single `start`, `end` reachability, no cycles/self-loops, unambiguous conditional routing, safe template syntax and ancestor-only references).
+- **FR-5.3:** Real `LangGraph` `StateGraph` compilation and async execution (`ainvoke`) with JSON-serializable `WorkflowState`.
+- **FR-5.4:** Safe declarative conditional routing DSL (`equals`, `not_equals`, `contains`, `not_empty`, explicit `is_default`).
+- **FR-5.5:** Agent nodes delegate to `AgentExecutionService`, preserving ownership, active checks, tool allowlists, timeouts, and persisted `AgentExecution` records.
+- **FR-5.6:** Step-by-step persistence (`workflow_executions`, `workflow_steps`) committed immediately after each step.
+- **FR-5.7:** Server-enforced limits for nodes, edges, steps, duration, input bytes, state bytes, and recursion limit.
+- **FR-5.8:** Frontend pages for workflow list, guided creation, detail/edit, execution run, and step-by-step trace inspection.
+
+## 3. Planned Capabilities (Sprint 6–11)
+- Redis/Celery async background execution, visual workflow editor (React Flow), streaming traces, `pgvector` RAG memory, evaluations, durable PostgreSQL checkpointing, auth hardening, and Docker packaging.
 
 ## 4. Non-Functional & Security Requirements
-- Treat all model-generated tool names and arguments as untrusted input.
-- No shell execution, arbitrary Python execution, unrestricted filesystem access, or unrestricted HTTP tools.
-- Never silently fabricate tool-call results or execute malformed/unauthorized calls.
-- Never log raw prompts, model outputs, credentials, tokens, or sensitive tool payloads.
+- Strict owner scoping on every workflow, agent, and execution endpoint (uniform `404`).
+- Zero `eval`/`exec`, dynamic imports, or arbitrary Python code in templates or routing rules.
+- No hidden chain-of-thought exposure or sensitive prompt/token logging.
 - All browser sessions use `HttpOnly` cookies (never `localStorage`/`sessionStorage`).
