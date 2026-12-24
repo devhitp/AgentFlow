@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 
 from app.workflows.executor import WorkflowNodeExecutor
@@ -22,6 +23,7 @@ class LangGraphWorkflowCompiler:
         nodes: list[WorkflowNodeCreate],
         edges: list[WorkflowEdgeCreate],
         node_executor: WorkflowNodeExecutor,
+        checkpointer: BaseCheckpointSaver[Any] | None = None,
     ) -> Any:
         """Build and compile a fresh LangGraph StateGraph for a single workflow execution."""
         graph = StateGraph(WorkflowState)
@@ -37,18 +39,26 @@ class LangGraphWorkflowCompiler:
         def _langgraph_target(key: str) -> str:
             return END if key in end_keys else key
 
-        # Register async node callables only for explicit agent nodes.
+        # Register async node callables for agent and human-approval nodes.
         for node in nodes:
-            if node.type != "agent":
-                continue
+            if node.type == "agent":
 
-            def _make_handler(bound_node: WorkflowNodeCreate):
-                async def _node_fn(state: WorkflowState) -> dict[str, Any]:
-                    return await node_executor.run_node(bound_node, state)
+                def _make_agent_handler(bound_node: WorkflowNodeCreate):
+                    async def _node_fn(state: WorkflowState) -> dict[str, Any]:
+                        return await node_executor.run_node(bound_node, state)
 
-                return _node_fn
+                    return _node_fn
 
-            graph.add_node(node.key, _make_handler(node))
+                graph.add_node(node.key, _make_agent_handler(node))
+            elif node.type == "approval":
+
+                def _make_approval_handler(bound_node: WorkflowNodeCreate):
+                    async def _approval_fn(state: WorkflowState) -> dict[str, Any]:
+                        return await node_executor.run_approval_node(bound_node, state)
+
+                    return _approval_fn
+
+                graph.add_node(node.key, _make_approval_handler(node))
 
         # Wire START outgoing edges.
         start_edges = outgoing[start_key]
@@ -62,9 +72,9 @@ class LangGraphWorkflowCompiler:
 
             graph.add_conditional_edges(START, _route_start, path_map)
 
-        # Wire every agent node's outgoing edges.
+        # Wire every executable node's (agent, approval) outgoing edges.
         for key, node in node_map.items():
-            if node.type != "agent":
+            if node.type not in ("agent", "approval"):
                 continue
             out_list = outgoing[key]
             if len(out_list) == 1 and out_list[0].condition is None:
@@ -80,4 +90,4 @@ class LangGraphWorkflowCompiler:
 
                 graph.add_conditional_edges(key, _make_router(key, out_list), path_map)
 
-        return graph.compile()
+        return graph.compile(checkpointer=checkpointer)

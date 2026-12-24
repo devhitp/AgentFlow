@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Query, Response, status
+from fastapi import APIRouter, Header, Query, Response, status
 
 from app.api.deps import (
     CurrentUser,
     WorkflowDefinitionServiceDep,
     WorkflowExecutionServiceDep,
 )
+from app.api.routes.approvals import serialize_approval
 from app.models.workflow import Workflow
 from app.models.workflow_execution import WorkflowExecution
 from app.models.workflow_step import WorkflowStep
@@ -92,11 +94,19 @@ def _serialize_execution(
     execution: WorkflowExecution,
     agent_names: dict[UUID, str],
 ) -> WorkflowExecutionResponse:
+    approvals = [serialize_approval(a) for a in getattr(execution, "approvals", [])]
+    pending_approval_id = next(
+        (a.id for a in approvals if a.status == "pending"),
+        None,
+    )
     return WorkflowExecutionResponse(
         id=execution.id,
         workflow_id=execution.workflow_id,
         owner_id=execution.owner_id,
         status=execution.status,  # type: ignore[arg-type]
+        checkpoint_thread_id=execution.checkpoint_thread_id,
+        attempt_count=execution.attempt_count,
+        max_attempts=execution.max_attempts,
         input_json=execution.input_json,
         output_json=execution.output_json,
         current_node_key=execution.current_node_key,
@@ -105,10 +115,15 @@ def _serialize_execution(
         error_code=execution.error_code,
         error_message=execution.error_message,
         duration_ms=execution.duration_ms,
+        cancel_requested_at=execution.cancel_requested_at,
+        paused_at=execution.paused_at,
         started_at=execution.started_at,
         completed_at=execution.completed_at,
         created_at=execution.created_at,
+        updated_at=execution.updated_at,
+        pending_approval_id=pending_approval_id,
         steps=[_serialize_step(s, agent_names) for s in execution.steps],
+        approvals=approvals,
     )
 
 
@@ -219,19 +234,42 @@ async def delete_workflow(
 @router.post(
     "/workflows/{workflow_id}/run",
     response_model=WorkflowExecutionResponse,
-    status_code=status.HTTP_200_OK,
-    summary="Execute an owned workflow using LangGraph",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Enqueue an owned workflow for durable asynchronous LangGraph execution",
 )
 async def run_workflow(
     workflow_id: UUID,
     payload: WorkflowRunRequest,
     current_user: CurrentUser,
     execution_service: WorkflowExecutionServiceDep,
+    idempotency_key_header: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> WorkflowExecutionResponse:
-    execution, agent_names = await execution_service.run_workflow(
+    resolved_key = payload.idempotency_key or (
+        idempotency_key_header.strip() if idempotency_key_header else None
+    )
+    execution, agent_names = await execution_service.enqueue_workflow(
         owner_id=current_user.id,
         workflow_id=workflow_id,
         message=payload.message,
+        idempotency_key=resolved_key or None,
+    )
+    return _serialize_execution(execution, agent_names)
+
+
+@router.post(
+    "/workflow-executions/{execution_id}/cancel",
+    response_model=WorkflowExecutionResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Request cooperative cancellation of a queued, running, or paused workflow execution",
+)
+async def cancel_workflow_execution(
+    execution_id: UUID,
+    current_user: CurrentUser,
+    execution_service: WorkflowExecutionServiceDep,
+) -> WorkflowExecutionResponse:
+    execution, agent_names = await execution_service.cancel_execution(
+        owner_id=current_user.id,
+        execution_id=execution_id,
     )
     return _serialize_execution(execution, agent_names)
 

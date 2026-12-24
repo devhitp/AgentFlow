@@ -9,6 +9,7 @@ import {
   FlaskConical,
   LayoutDashboard,
   Settings,
+  ShieldCheck,
   Workflow,
   Wrench,
 } from "lucide-react";
@@ -25,6 +26,7 @@ const NAV_ICONS: Record<NavIconName, typeof LayoutDashboard> = {
   "layout-dashboard": LayoutDashboard,
   bot: Bot,
   workflow: Workflow,
+  "shield-check": ShieldCheck,
   wrench: Wrench,
   activity: Activity,
   "flask-conical": FlaskConical,

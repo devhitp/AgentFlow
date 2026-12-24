@@ -27,6 +27,13 @@ export const NAVIGATION_SECTIONS: NavSection[] = [
         status: "active",
       },
       {
+        id: "approvals",
+        label: "Approvals",
+        href: "/approvals",
+        icon: "shield-check",
+        status: "active",
+      },
+      {
         id: "tools",
         label: "Tools",
         href: "/tools",

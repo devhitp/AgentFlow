@@ -6,6 +6,7 @@ from fastapi import APIRouter
 
 from app.api.routes import (
     agents,
+    approvals,
     auth,
     executions,
     health,
@@ -28,4 +29,5 @@ v1_router.include_router(knowledge.router)
 v1_router.include_router(memory.router)
 v1_router.include_router(executions.router)
 v1_router.include_router(workflows.router)
+v1_router.include_router(approvals.router)
 api_router.include_router(v1_router)

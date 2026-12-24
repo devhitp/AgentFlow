@@ -83,6 +83,16 @@ class Settings(BaseSettings):
     workflow_max_state_bytes: int = Field(default=65536, ge=1024, le=524288)
     workflow_recursion_limit: int = Field(default=40, ge=5, le=200)
 
+    # Durable Execution Queue & Worker Settings (Sprint 8)
+    worker_poll_interval_seconds: float = Field(default=1.0, ge=0.05, le=30.0)
+    worker_lease_duration_seconds: float = Field(default=60.0, ge=5.0, le=600.0)
+    worker_heartbeat_interval_seconds: float = Field(default=15.0, ge=1.0, le=120.0)
+    worker_concurrency: int = Field(default=2, ge=1, le=32)
+    worker_max_attempts: int = Field(default=3, ge=1, le=10)
+    worker_retry_base_seconds: float = Field(default=2.0, ge=0.1, le=60.0)
+    worker_retry_max_seconds: float = Field(default=60.0, ge=1.0, le=600.0)
+    checkpoint_retention_days: int = Field(default=30, ge=1, le=365)
+
     # Embeddings & RAG Configuration
     embedding_provider: Literal["ollama"] = "ollama"
     ollama_embedding_model: str = Field(

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Bot, Flag, GitBranch, Play, Plus, Search } from "lucide-react";
+import { Bot, Flag, GitBranch, Play, Plus, Search, ShieldCheck } from "lucide-react";
 
 import { Input } from "@/components/ui/input";
 import type { EditorNodeType } from "@/lib/workflows/types";
@@ -30,6 +30,13 @@ const PALETTE_ITEMS: PaletteItem[] = [
     description: "Execute an owned active AI agent with tools & RAG.",
     icon: Bot,
     iconClass: "bg-muted text-foreground",
+  },
+  {
+    type: "approval",
+    label: "Approval",
+    description: "Checkpoint and pause execution for human approval.",
+    icon: ShieldCheck,
+    iconClass: "bg-sky-500/15 text-sky-600 dark:text-sky-400",
   },
   {
     type: "condition",

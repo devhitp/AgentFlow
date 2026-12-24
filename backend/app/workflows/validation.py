@@ -98,8 +98,29 @@ class WorkflowValidationService:
                 end_nodes.append(node.key)
                 if node.agent_id is not None or node.config is not None:
                     raise _validation_error("End node cannot define agent_id or config")
-            elif node.type == "agent" and node.agent_id is None:
-                raise _validation_error(f"Agent node '{node.key}' requires an agent_id")
+            elif node.type == "agent":
+                if node.agent_id is None:
+                    raise _validation_error(f"Agent node '{node.key}' requires an agent_id")
+                if node.config is not None and any(
+                    v is not None
+                    for v in (
+                        node.config.display_name,
+                        node.config.description,
+                        node.config.instructions,
+                        node.config.context_template,
+                        node.config.timeout_seconds,
+                    )
+                ):
+                    raise _validation_error(
+                        f"Agent node '{node.key}' cannot define approval configuration fields"
+                    )
+            elif node.type == "approval":
+                if node.agent_id is not None:
+                    raise _validation_error(f"Approval node '{node.key}' cannot define an agent_id")
+                if node.config is not None and node.config.prompt_template is not None:
+                    raise _validation_error(
+                        f"Approval node '{node.key}' cannot define prompt_template"
+                    )
 
         if len(start_nodes) != 1:
             raise _validation_error("Workflow must contain exactly one 'start' node")
@@ -227,35 +248,61 @@ class WorkflowValidationService:
                     edge.condition.field, source_key, node_map, ancestors
                 )
 
-        # Validate prompt templates on agent nodes.
+        # Validate prompt templates on agent nodes and context templates on approval nodes.
         for node in nodes:
-            if node.type != "agent" or node.config is None or not node.config.prompt_template:
-                continue
-            try:
-                refs = extract_template_references(node.config.prompt_template)
-            except TemplateValidationError as exc:
-                raise _validation_error(
-                    f"Invalid prompt template on node '{node.key}': {exc}",
-                    code="invalid_prompt_template",
-                ) from exc
-
-            for ref in refs:
-                step_key = parse_step_reference(ref)
-                if step_key is None:
-                    continue
-                if step_key not in node_map or node_map[step_key].type != "agent":
-                    raise _validation_error(
-                        f"Template on node '{node.key}' references unknown agent node '{step_key}'",
-                        code="unknown_template_reference",
-                    )
-                if step_key not in ancestors[node.key]:
-                    raise _validation_error(
-                        f"Template on node '{node.key}' references future or non-ancestor "
-                        f"node '{step_key}'",
-                        code="invalid_template_reference",
-                    )
+            if node.type == "agent" and node.config is not None and node.config.prompt_template:
+                self._validate_template(
+                    template=node.config.prompt_template,
+                    node_key=node.key,
+                    node_map=node_map,
+                    ancestors=ancestors,
+                    label="prompt template",
+                )
+            elif (
+                node.type == "approval" and node.config is not None and node.config.context_template
+            ):
+                self._validate_template(
+                    template=node.config.context_template,
+                    node_key=node.key,
+                    node_map=node_map,
+                    ancestors=ancestors,
+                    label="context template",
+                )
 
         return node_map
+
+    def _validate_template(
+        self,
+        *,
+        template: str,
+        node_key: str,
+        node_map: dict[str, WorkflowNodeCreate],
+        ancestors: dict[str, set[str]],
+        label: str,
+    ) -> None:
+        try:
+            refs = extract_template_references(template)
+        except TemplateValidationError as exc:
+            raise _validation_error(
+                f"Invalid {label} on node '{node_key}': {exc}",
+                code="invalid_prompt_template",
+            ) from exc
+
+        for ref in refs:
+            step_key = parse_step_reference(ref)
+            if step_key is None:
+                continue
+            if step_key not in node_map or node_map[step_key].type not in ("agent", "approval"):
+                raise _validation_error(
+                    f"Template on node '{node_key}' references unknown node '{step_key}'",
+                    code="unknown_template_reference",
+                )
+            if step_key not in ancestors[node_key]:
+                raise _validation_error(
+                    f"Template on node '{node_key}' references future or non-ancestor "
+                    f"node '{step_key}'",
+                    code="invalid_template_reference",
+                )
 
     def _validate_condition_field(
         self,
@@ -273,9 +320,9 @@ class WorkflowValidationService:
                 f"Invalid condition field '{cleaned}' on edge from '{source_key}'. "
                 "Allowed: input.message, last_output, or steps.<node_key>.output."
             )
-        if step_key not in node_map or node_map[step_key].type != "agent":
+        if step_key not in node_map or node_map[step_key].type not in ("agent", "approval"):
             raise _validation_error(
-                f"Condition on '{source_key}' references unknown agent node '{step_key}'"
+                f"Condition on '{source_key}' references unknown node '{step_key}'"
             )
         if step_key != source_key and step_key not in ancestors[source_key]:
             raise _validation_error(

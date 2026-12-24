@@ -8,7 +8,7 @@ AgentFlow is an AI engineering platform for creating, configuring, executing, mo
 
 ## Current Development Status
 
-**Sprint 7 — Visual Workflow Builder & Execution Visualization (Implemented)**
+**Sprint 8 — Durable Execution & Human-in-the-Loop (Implemented)**
 
 - **Sprint 0:** Monorepo (`frontend/`, `backend/`, `docs/`), FastAPI factory, `GET /health`, Next.js App Router + Tailwind + shadcn/ui shell.
 - **Sprint 1:** SQLAlchemy 2.x async (`asyncpg`), Alembic (`0001_create_users_table`), `User` model, Argon2id hashing, PyJWT access tokens, `/api/v1/auth/*`.
@@ -16,18 +16,21 @@ AgentFlow is an AI engineering platform for creating, configuring, executing, mo
 - **Sprint 3:** Provider abstraction (`backend/app/providers/`), native Ollama client, `agent_executions` (`0003`), Playground & execution history.
 - **Sprint 4:** Explicit tool registry (`calculator`, `current_datetime`), `agent_tool_bindings` & `agent_execution_tool_calls` (`0004`), bounded multi-round tool orchestration, Authorized Tools UI.
 - **Sprint 5:** Real `LangGraph` `StateGraph` orchestration engine (`backend/app/workflows/`), safe DAG validation, conditional routing DSL, prompt templates, step-by-step persistence (`0005`), `/workflows` UI.
-- **Sprint 6:** Embedding provider abstraction (`POST /api/embed`), PostgreSQL + `pgvector` schema & HNSW index (`0006`), safe PDF/TXT/Markdown extraction & chunking, explicit persistent agent memory, RAG source citations in Playground & workflow traces.
-- **Sprint 7:**
-  - Production visual workflow builder powered by `@xyflow/react` under `frontend/src/components/workflows/` with pure mapping/validation/history/polling helpers under `frontend/src/lib/workflows/`.
-  - Custom `Start`, `Agent`, `Condition`, and `End` nodes, searchable drag-and-drop & click-to-add palette, edge routing inspector, minimap, zoom/pan controls, and self-loop prevention.
-  - Lossless bidirectional synchronization between React Flow graphs and the existing strict backend schema (visual `Condition` nodes compile cleanly into backend conditional `WorkflowEdge` rules; `start`/`end` UI labels stay editor-only).
-  - Bounded undo/redo stack (50 snapshots, `Ctrl/Cmd+Z` and `Ctrl/Cmd+Shift+Z`), dirty-state & `beforeunload` warnings, and client-side pre-validation matching `WorkflowValidationService` with click-to-focus issues.
-  - Real backend execution via LangGraph with visual node status overlays (`idle`, `running`, `succeeded`, `failed`), bounded exponential-backoff polling with `AbortController` cleanup, and clickable node execution details showing tool call summaries and Sprint 6 RAG retrieved knowledge sources.
-  - Routes: `/workflows/new` (Visual Builder / Form toggle), `/workflows/[id]/edit`, and `/workflows/[id]/executions/[executionId]` (Visual Trace / Step List toggle).
+- **Sprint 6:** Embedding provider abstraction (`POST /api/embed`), PostgreSQL + `pgvector` schema & HNSW index (`0006`), safe PDF/TXT/Markdown extraction & chunking, explicit persistent agent memory, RAG source citations.
+- **Sprint 7:** Production visual workflow builder (`@xyflow/react`) with custom nodes, lossless bidirectional serialization, DAG pre-validation, bounded undo/redo, and visual execution trace (`0e57358`).
+- **Sprint 8:**
+  - Asynchronous workflow submission (`POST /api/v1/workflows/{id}/run` returns **`202 Accepted`** with `checkpoint_thread_id` and `Idempotency-Key` support) backed by an atomic execution + queue job transaction.
+  - Database-backed durable queue (`workflow_execution_jobs`) with PostgreSQL `SELECT ... FOR UPDATE SKIP LOCKED` claiming, worker leases, heartbeats, expired-lease crash recovery, bounded exponential backoff, and non-retryable error classification.
+  - Independent background worker process (`python -m app.worker`) supporting concurrency limits, periodic lease renewal, graceful `SIGINT`/`SIGTERM` shutdown, and `--once` execution.
+  - Persistent SQLAlchemy-backed LangGraph checkpointer (`AsyncSQLAlchemyCheckpointSaver`) storing serialized checkpoints & pending writes (`langgraph_checkpoints`, `langgraph_checkpoint_writes`) scoped strictly by execution `thread_id`.
+  - First-class `approval` node powered by real LangGraph `interrupt()` / `Command(resume=...)`, persisting `workflow_execution_approvals` and releasing the worker slot while awaiting human review.
+  - Cooperative cancellation (`POST /api/v1/workflow-executions/{id}/cancel`) across `queued`, `awaiting_approval`, and `running` (`cancel_requested`) executions.
+  - Frontend updates: `Approval` node in the visual editor palette & inspector, `/approvals` inbox with confirmation dialogs, execution status polling, and cancel/review controls.
 
-> **Checkpointing & Ingestion note:** Sprint 5–6 persist workflow steps and document ingestion states immediately via SQLAlchemy. Durable process-crash resume (PostgreSQL LangGraph checkpointer) and distributed job queues (Redis/Celery) are reserved for later sprints.
+> **Worker requirement:** Queued workflow executions require running the independent worker process alongside the API:
+> `cd backend && python -m app.worker`
 
-> **PostgreSQL & Ollama notes:** Offline PostgreSQL DDL is verified for `0001`–`0006` (including `CREATE EXTENSION IF NOT EXISTS vector` and HNSW index); live PostgreSQL + `pgvector` verification remains pending. Locally installed Ollama (`0.40.25`) supports `phi3:mini` for chat inference, but no embedding model (e.g. `nomic-embed-text`) is currently installed—models are never pulled automatically. Live tool calling likewise requires a tool-capable model such as `qwen2.5:3b` or `llama3.2`.
+> **PostgreSQL & SQLite notes:** Offline PostgreSQL DDL is verified for `0001`–`0007`; live PostgreSQL verification (including concurrent `FOR UPDATE SKIP LOCKED` claims, `pgvector` HNSW search, and PostgreSQL checkpoint persistence) remains pending because PostgreSQL is not installed locally. SQLite is supported for local development and deterministic tests only.
 
 ## Technology Stack
 
@@ -45,7 +48,8 @@ AgentFlow is an AI engineering platform for creating, configuring, executing, mo
 2. Start Ollama (models are never downloaded automatically).
 3. Apply migrations in `backend/`: `alembic upgrade head`.
 4. Start backend: `uvicorn app.main:app --reload --host 127.0.0.1 --port 8000`.
-5. Start frontend: `cd frontend && npm install && npm run dev`.
-6. Sign in at `http://localhost:3000/login`, create agents at `/agents`, manage documents at `/knowledge`, and run workflows at `/workflows`.
+5. Start durable workflow worker (separate terminal, in `backend/`): `python -m app.worker`.
+6. Start frontend: `cd frontend && npm install && npm run dev`.
+7. Sign in at `http://localhost:3000/login`, create agents at `/agents`, manage documents at `/knowledge`, build/run workflows at `/workflows`, and review paused checkpoints at `/approvals`.
 
 See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full documentation.

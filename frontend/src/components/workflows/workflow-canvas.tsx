@@ -17,6 +17,7 @@ import {
 } from "@xyflow/react";
 
 import { AgentNode } from "@/components/workflows/agent-node";
+import { ApprovalNode } from "@/components/workflows/approval-node";
 import { ConditionNode } from "@/components/workflows/condition-node";
 import { EndNode } from "@/components/workflows/end-node";
 import { NODE_DRAG_MIME } from "@/components/workflows/node-palette";
@@ -27,6 +28,7 @@ import type { EditorEdge, EditorNode, EditorNodeType } from "@/lib/workflows/typ
 const nodeTypes: NodeTypes = {
   start: StartNode,
   agent: AgentNode,
+  approval: ApprovalNode,
   condition: ConditionNode,
   end: EndNode,
 };

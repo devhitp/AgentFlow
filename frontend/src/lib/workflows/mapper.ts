@@ -52,6 +52,7 @@ export function buildDefaultNode(
   const labelMap: Record<EditorNodeType, string> = {
     start: "Start",
     agent: "Agent",
+    approval: "Approval",
     condition: "Condition",
     end: "End",
   };
@@ -64,11 +65,19 @@ export function buildDefaultNode(
         ? "Workflow input entry point"
         : type === "end"
           ? "Final workflow output"
-          : type === "condition"
-            ? "Route branches using backend condition DSL"
-            : undefined,
+          : type === "approval"
+            ? "Pause workflow for human review"
+            : type === "condition"
+              ? "Route branches using backend condition DSL"
+              : undefined,
     agentId: null,
     promptTemplate: type === "agent" ? "{{input.message}}" : undefined,
+    instructions:
+      type === "approval"
+        ? "Review the previous output and approve or reject continuation."
+        : undefined,
+    contextTemplate: type === "approval" ? "" : undefined,
+    timeoutSeconds: type === "approval" ? null : undefined,
     conditionField: type === "condition" ? "last_output" : undefined,
     conditionOperator: type === "condition" ? "contains" : undefined,
     conditionValue: type === "condition" ? "" : undefined,
@@ -157,7 +166,9 @@ export function workflowToFlow(
         ? "Start"
         : node.type === "end"
           ? "End"
-          : agent?.name ?? node.key;
+          : node.type === "approval"
+            ? node.config?.display_name || node.key
+            : agent?.name ?? node.key;
 
     return {
       id: node.key,
@@ -172,13 +183,18 @@ export function workflowToFlow(
             ? "Workflow input entry point"
             : node.type === "end"
               ? "Final workflow output"
-              : undefined,
+              : node.type === "approval"
+                ? node.config?.description ?? "Pause workflow for human review"
+                : undefined,
         agentId: node.agent_id ?? null,
         agentName: agent?.name ?? null,
         agentProvider: agent?.provider ?? null,
         agentModel: agent?.model_name ?? null,
         agentIsActive: agent?.is_active ?? null,
         promptTemplate: node.config?.prompt_template ?? "",
+        instructions: node.config?.instructions ?? "",
+        contextTemplate: node.config?.context_template ?? "",
+        timeoutSeconds: node.config?.timeout_seconds ?? null,
         executionStatus: "idle",
       },
     };
@@ -354,6 +370,28 @@ export function flowToWorkflow(
           type: node.data.nodeType,
           agent_id: null,
           config: null,
+        };
+      }
+      if (node.data.nodeType === "approval") {
+        const displayName = node.data.label.trim() || node.data.key.trim();
+        const description = node.data.description?.trim() || null;
+        const instructions = node.data.instructions?.trim() || null;
+        const contextTemplate = node.data.contextTemplate?.trim() || null;
+        const timeoutSeconds =
+          typeof node.data.timeoutSeconds === "number" && node.data.timeoutSeconds >= 10
+            ? node.data.timeoutSeconds
+            : null;
+        return {
+          key: node.data.key.trim(),
+          type: "approval" as const,
+          agent_id: null,
+          config: {
+            display_name: displayName,
+            description,
+            instructions,
+            context_template: contextTemplate,
+            timeout_seconds: timeoutSeconds,
+          },
         };
       }
       const trimmedTemplate = node.data.promptTemplate?.trim() ?? "";

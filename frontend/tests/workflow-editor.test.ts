@@ -384,3 +384,122 @@ test("pollExecutionStatus stops on terminal state and respects AbortController",
   });
   assert.equal(aborted, null);
 });
+
+test("approval node roundtrips cleanly and maps awaiting_approval/cancelled states", () => {
+  const start = buildDefaultNode("start", { x: 0, y: 0 }, []);
+  const agent = {
+    ...buildDefaultNode("agent", { x: 200, y: 0 }, [start]),
+    data: {
+      ...buildDefaultNode("agent", { x: 200, y: 0 }, [start]).data,
+      agentId: "agent-1",
+      promptTemplate: "{{input.message}}",
+    },
+  };
+  const approval = {
+    ...buildDefaultNode("approval", { x: 400, y: 0 }, [start, agent]),
+    data: {
+      ...buildDefaultNode("approval", { x: 400, y: 0 }, [start, agent]).data,
+      label: "Security Review",
+      instructions: "Check output before release",
+      contextTemplate: "{{steps.agent_1.output}}",
+      timeoutSeconds: 3600,
+    },
+  };
+  const end = buildDefaultNode("end", { x: 600, y: 0 }, [start, agent, approval]);
+  const edges: EditorEdge[] = [
+    { id: "e1", source: "start", target: "agent_1", data: { priority: 0 } },
+    { id: "e2", source: "agent_1", target: "approval_1", data: { priority: 0 } },
+    { id: "e3", source: "approval_1", target: "end", data: { priority: 0 } },
+  ];
+
+  const compiled = flowToWorkflow([start, agent, approval, end], edges);
+  assert.equal(compiled.errors.length, 0);
+  const compiledApproval = compiled.nodes.find((n) => n.type === "approval");
+  assert.ok(compiledApproval);
+  assert.equal(compiledApproval?.agent_id, null);
+  assert.equal(compiledApproval?.config?.display_name, "Security Review");
+  assert.equal(compiledApproval?.config?.context_template, "{{steps.agent_1.output}}");
+  assert.equal(compiledApproval?.config?.timeout_seconds, 3600);
+
+  const issues = validateWorkflowGraph([start, agent, approval, end], edges, [activeAgent]);
+  assert.equal(issues.filter((i) => i.severity === "error").length, 0);
+
+  // Deserializing back into React Flow preserves approval config fields.
+  const roundtrip = workflowToFlow(
+    {
+      id: "wf-hitl",
+      owner_id: "user-1",
+      name: "HITL",
+      description: null,
+      is_active: true,
+      agent_node_count: 1,
+      created_at: "2026-12-25T00:00:00Z",
+      updated_at: "2026-12-25T00:00:00Z",
+      nodes: compiled.nodes,
+      edges: compiled.edges,
+    },
+    [activeAgent]
+  );
+  const rtApproval = roundtrip.nodes.find((n) => n.type === "approval");
+  assert.equal(rtApproval?.data.label, "Security Review");
+  assert.equal(rtApproval?.data.timeoutSeconds, 3600);
+
+  const pausedExec: WorkflowExecution = {
+    id: "exec-paused",
+    workflow_id: "wf-hitl",
+    owner_id: "user-1",
+    status: "awaiting_approval",
+    input_json: { message: "go" },
+    output_json: null,
+    current_node_key: "approval_1",
+    total_nodes: 2,
+    completed_nodes: 1,
+    error_code: null,
+    error_message: null,
+    duration_ms: null,
+    started_at: "2026-12-25T00:00:00Z",
+    completed_at: null,
+    created_at: "2026-12-25T00:00:00Z",
+    steps: [
+      {
+        id: "s1",
+        workflow_execution_id: "exec-paused",
+        node_key: "agent_1",
+        agent_id: "agent-1",
+        agent_name: "Researcher",
+        agent_execution_id: null,
+        sequence_number: 1,
+        status: "succeeded",
+        input_json: null,
+        output_json: { response: "draft" },
+        duration_ms: 100,
+        error_code: null,
+        error_message: null,
+        started_at: "2026-12-25T00:00:00Z",
+        completed_at: "2026-12-25T00:00:00Z",
+      },
+      {
+        id: "s2",
+        workflow_execution_id: "exec-paused",
+        node_key: "approval_1",
+        agent_id: null,
+        agent_name: null,
+        agent_execution_id: null,
+        sequence_number: 2,
+        status: "awaiting_approval",
+        input_json: null,
+        output_json: null,
+        duration_ms: null,
+        error_code: null,
+        error_message: null,
+        started_at: "2026-12-25T00:00:00Z",
+        completed_at: null,
+      },
+    ],
+  };
+
+  const mapped = mapExecutionToNodeStates(pausedExec, roundtrip.nodes);
+  assert.equal(mapped.agent_1.status, "succeeded");
+  assert.equal(mapped.approval_1.status, "awaiting_approval");
+  assert.equal(mapped.end.status, "idle");
+});

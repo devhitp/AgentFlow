@@ -20,6 +20,7 @@ from app.providers.base import (
     ProviderStatus,
     ProviderTimeoutError,
 )
+from app.worker import WorkflowWorker
 
 
 class ScriptedModelProvider:
@@ -105,6 +106,22 @@ async def _make_app(
     return app
 
 
+async def _run_worker_once(
+    settings: Settings,
+    db_manager: DatabaseManager,
+    provider: ScriptedModelProvider,
+) -> bool:
+    worker = WorkflowWorker(
+        settings=settings,
+        db_manager=db_manager,
+        providers={"ollama": provider},
+    )
+    try:
+        return await worker.run_once()
+    finally:
+        await worker.close()
+
+
 async def test_sequential_multi_agent_langgraph_workflow(
     test_settings: Settings,
     db_manager: DatabaseManager,
@@ -160,8 +177,15 @@ async def test_sequential_multi_agent_langgraph_workflow(
             headers=h,
             json={"message": "Local LLMs"},
         )
-        assert run.status_code == 200
-        body = run.json()
+        assert run.status_code == 202
+        exec_id = run.json()["id"]
+        assert run.json()["status"] == "queued"
+
+        assert await _run_worker_once(test_settings, db_manager, provider) is True
+
+        done = await c.get(f"/api/v1/workflow-executions/{exec_id}", headers=h)
+        assert done.status_code == 200
+        body = done.json()
         assert body["status"] == "succeeded"
         assert body["completed_nodes"] == 2
         assert body["total_nodes"] == 2
@@ -242,21 +266,25 @@ async def test_conditional_routing_and_default_branch(
         wf_id = wf.json()["id"]
 
         # Branch A: matches SUFFICIENT -> writer
-        run_a = await c.post(
+        enq_a = await c.post(
             f"/api/v1/workflows/{wf_id}/run",
             headers=h,
             json={"message": "Topic A"},
         )
-        assert run_a.status_code == 200
+        assert enq_a.status_code == 202
+        assert await _run_worker_once(test_settings, db_manager, provider) is True
+        run_a = await c.get(f"/api/v1/workflow-executions/{enq_a.json()['id']}", headers=h)
         assert [s["node_key"] for s in run_a.json()["steps"]] == ["research", "writer"]
 
         # Branch B: default fallback -> analysis
-        run_b = await c.post(
+        enq_b = await c.post(
             f"/api/v1/workflows/{wf_id}/run",
             headers=h,
             json={"message": "Topic B"},
         )
-        assert run_b.status_code == 200
+        assert enq_b.status_code == 202
+        assert await _run_worker_once(test_settings, db_manager, provider) is True
+        run_b = await c.get(f"/api/v1/workflow-executions/{enq_b.json()['id']}", headers=h)
         assert [s["node_key"] for s in run_b.json()["steps"]] == ["research", "analysis"]
 
 
@@ -270,7 +298,8 @@ async def test_middle_node_failure_persists_completed_and_failed_steps(
         return ProviderTimeoutError("Second step timed out")
 
     provider = ScriptedModelProvider(handler)
-    app = await _make_app(test_settings, db_manager, provider)
+    no_retry_settings = test_settings.model_copy(update={"worker_max_attempts": 1})
+    app = await _make_app(no_retry_settings, db_manager, provider)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as c:
         _, h = await _register_login(c, "fail@example.com")
@@ -298,8 +327,8 @@ async def test_middle_node_failure_persists_completed_and_failed_steps(
         wf_id = wf.json()["id"]
 
         run = await c.post(f"/api/v1/workflows/{wf_id}/run", headers=h, json={"message": "Go"})
-        assert run.status_code == 504
-        assert run.json()["error"]["code"] == "provider_timeout"
+        assert run.status_code == 202
+        assert await _run_worker_once(no_retry_settings, db_manager, provider) is True
 
         execs = await c.get(f"/api/v1/workflows/{wf_id}/executions", headers=h)
         assert execs.status_code == 200
@@ -319,7 +348,11 @@ async def test_workflow_timeout_and_state_limit_fail_cleanly(
     db_manager: DatabaseManager,
 ) -> None:
     short_settings = test_settings.model_copy(
-        update={"workflow_max_duration_seconds": 0.1, "workflow_max_state_bytes": 1024}
+        update={
+            "workflow_max_duration_seconds": 0.1,
+            "workflow_max_state_bytes": 1024,
+            "worker_max_attempts": 1,
+        }
     )
 
     async def slow_handler(_req: ChatGenerationRequest, _idx: int) -> str:
@@ -352,8 +385,8 @@ async def test_workflow_timeout_and_state_limit_fail_cleanly(
         ).json()["id"]
 
         res = await c.post(f"/api/v1/workflows/{wf_id}/run", headers=h, json={"message": "Go"})
-        assert res.status_code == 504
-        assert res.json()["error"]["code"] == "workflow_timeout"
+        assert res.status_code == 202
+        assert await _run_worker_once(short_settings, db_manager, provider) is True
 
         async for session in db_manager.session():
             row = (await session.execute(select(WorkflowExecution))).scalar_one()
@@ -361,8 +394,15 @@ async def test_workflow_timeout_and_state_limit_fail_cleanly(
             assert row.error_code == "workflow_timeout"
 
     # State byte limit exceeded
+    state_limit_settings = test_settings.model_copy(
+        update={
+            "workflow_max_duration_seconds": 10.0,
+            "workflow_max_state_bytes": 1024,
+            "worker_max_attempts": 1,
+        }
+    )
     big_provider = ScriptedModelProvider(lambda _r, _i: asyncio.sleep(0, result="x" * 2048))
-    app2 = await _make_app(short_settings, db_manager, big_provider)
+    app2 = await _make_app(state_limit_settings, db_manager, big_provider)
     async with AsyncClient(transport=ASGITransport(app=app2), base_url="http://testserver") as c:
         _, h = await _register_login(c, "wfstate@example.com")
         a1 = await _create_agent(c, h, "Big")
@@ -385,8 +425,12 @@ async def test_workflow_timeout_and_state_limit_fail_cleanly(
             )
         ).json()["id"]
         res = await c.post(f"/api/v1/workflows/{wf_id}/run", headers=h, json={"message": "Go"})
-        assert res.status_code == 400
-        assert res.json()["error"]["code"] == "workflow_state_limit_exceeded"
+        assert res.status_code == 202
+        exec_id = res.json()["id"]
+        assert await _run_worker_once(state_limit_settings, db_manager, big_provider) is True
+        done = await c.get(f"/api/v1/workflow-executions/{exec_id}", headers=h)
+        assert done.json()["status"] == "failed"
+        assert done.json()["error_code"] == "workflow_state_limit_exceeded"
 
 
 async def test_workflow_ownership_cross_user_isolation_and_crud(
@@ -464,13 +508,14 @@ async def test_workflow_ownership_cross_user_isolation_and_crud(
             )
         ).json()["id"]
 
-        run_id = (
-            await c.post(
-                f"/api/v1/workflows/{wf_id}/run",
-                headers=alice_h,
-                json={"message": "Hello"},
-            )
-        ).json()["id"]
+        enq = await c.post(
+            f"/api/v1/workflows/{wf_id}/run",
+            headers=alice_h,
+            json={"message": "Hello"},
+        )
+        assert enq.status_code == 202
+        run_id = enq.json()["id"]
+        assert await _run_worker_once(test_settings, db_manager, provider) is True
 
         # Bob gets 404 on every resource belonging to Alice
         assert (await c.get(f"/api/v1/workflows/{wf_id}", headers=bob_h)).status_code == 404

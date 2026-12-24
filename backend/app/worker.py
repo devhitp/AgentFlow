@@ -1,0 +1,346 @@
+"""Independent durable workflow background worker process.
+
+Usage (from backend/):
+    python -m app.worker
+    python -m app.worker --concurrency 4 --poll-interval 0.5
+    python -m app.worker --once
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import os
+import signal
+import socket
+import uuid
+from contextlib import suppress
+
+from app.core.config import Settings, get_settings
+from app.core.logging import configure_logging
+from app.db.session import DatabaseManager
+from app.embeddings import EmbeddingProvider, build_embedding_provider
+from app.knowledge.ingestion import DocumentIngestionPipeline, IngestionConfig
+from app.knowledge.retrieval import (
+    KnowledgeRetrievalService,
+    PgVectorRetrievalRepository,
+    VectorRetrievalRepository,
+)
+from app.models.workflow_execution_job import WorkflowExecutionJob
+from app.providers import ModelProvider, OllamaClient, OllamaProvider
+from app.services.agent import AgentService
+from app.services.execution import AgentExecutionService, ExecutionLimits
+from app.services.knowledge_service import KnowledgeService
+from app.services.memory_service import MemoryService
+from app.services.tools import ToolBindingService
+from app.services.workflow_definition import WorkflowDefinitionService
+from app.services.workflow_execution import WorkflowExecutionService, WorkflowRunLimits
+from app.tools import ToolExecutor, ToolRegistry, create_default_registry
+from app.workflows.checkpointer import AsyncSQLAlchemyCheckpointSaver
+from app.workflows.queue import RetryPolicyConfig, WorkflowJobQueue
+from app.workflows.validation import WorkflowValidationLimits, WorkflowValidationService
+
+logger = logging.getLogger(__name__)
+
+
+def _default_worker_id() -> str:
+    host = socket.gethostname()
+    return f"worker-{host}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+
+
+class WorkflowWorker:
+    """Claims durable workflow jobs from the DB, renews leases, and executes via LangGraph."""
+
+    def __init__(
+        self,
+        *,
+        settings: Settings,
+        db_manager: DatabaseManager | None = None,
+        providers: dict[str, ModelProvider] | None = None,
+        embedding_provider: EmbeddingProvider | None = None,
+        vector_repository: VectorRetrievalRepository | None = None,
+        tool_registry: ToolRegistry | None = None,
+        worker_id: str | None = None,
+        concurrency: int | None = None,
+        poll_interval_seconds: float | None = None,
+    ) -> None:
+        self._settings = settings
+        self._owns_db = db_manager is None
+        self._db = db_manager if db_manager is not None else DatabaseManager(settings)
+        self._owns_providers = providers is None
+        self._providers = providers if providers is not None else self._build_providers(settings)
+        self._owns_embedder = embedding_provider is None
+        self._embedding_provider = (
+            embedding_provider
+            if embedding_provider is not None
+            else build_embedding_provider(settings)
+        )
+        self._vector_repository = vector_repository
+        self._tool_registry = tool_registry or create_default_registry()
+        self._tool_executor = ToolExecutor(
+            self._tool_registry,
+            default_timeout_seconds=settings.tool_default_timeout_seconds,
+            max_argument_bytes=settings.tool_max_argument_bytes,
+            max_output_bytes=settings.tool_max_output_bytes,
+        )
+        self._checkpointer = AsyncSQLAlchemyCheckpointSaver(self._db.session_factory)
+        self._retry_policy = RetryPolicyConfig(
+            lease_duration_seconds=settings.worker_lease_duration_seconds,
+            max_attempts=settings.worker_max_attempts,
+            retry_base_seconds=settings.worker_retry_base_seconds,
+            retry_max_seconds=settings.worker_retry_max_seconds,
+        )
+        self.worker_id = worker_id or _default_worker_id()
+        self._concurrency = concurrency or settings.worker_concurrency
+        self._poll_interval = (
+            poll_interval_seconds
+            if poll_interval_seconds is not None
+            else settings.worker_poll_interval_seconds
+        )
+        self._stop_event = asyncio.Event()
+        self._active_tasks: set[asyncio.Task[None]] = set()
+        self._semaphore = asyncio.Semaphore(self._concurrency)
+
+    @staticmethod
+    def _build_providers(settings: Settings) -> dict[str, ModelProvider]:
+        client = OllamaClient(
+            base_url=settings.ollama_base_url,
+            timeout_seconds=settings.ollama_timeout_seconds,
+            connect_timeout_seconds=settings.ollama_connect_timeout_seconds,
+        )
+        return {"ollama": OllamaProvider(client)}
+
+    def request_shutdown(self) -> None:
+        self._stop_event.set()
+
+    def _build_execution_service(self, session) -> WorkflowExecutionService:
+        agent_service = AgentService(session=session)
+        tool_binding_service = ToolBindingService(
+            session=session,
+            agent_service=agent_service,
+            registry=self._tool_registry,
+        )
+        repo = self._vector_repository or PgVectorRetrievalRepository(session)
+        retrieval_service = KnowledgeRetrievalService(
+            embedding_provider=self._embedding_provider,
+            repository=repo,
+        )
+        ingestion_pipeline = DocumentIngestionPipeline(
+            session=session,
+            embedding_provider=self._embedding_provider,
+            config=IngestionConfig(
+                max_file_bytes=self._settings.knowledge_max_file_bytes,
+                max_extracted_chars=self._settings.knowledge_max_extracted_chars,
+                chunk_size_chars=self._settings.knowledge_chunk_size_chars,
+                chunk_overlap_chars=self._settings.knowledge_chunk_overlap_chars,
+                max_chunks_per_document=self._settings.knowledge_max_chunks_per_document,
+                embedding_batch_size=self._settings.embedding_batch_size,
+            ),
+        )
+        knowledge_service = KnowledgeService(
+            session=session,
+            agent_service=agent_service,
+            ingestion_pipeline=ingestion_pipeline,
+            retrieval_service=retrieval_service,
+        )
+        memory_service = MemoryService(
+            session=session,
+            agent_service=agent_service,
+            embedding_provider=self._embedding_provider,
+        )
+        agent_exec_service = AgentExecutionService(
+            session=session,
+            agent_service=agent_service,
+            providers=self._providers,
+            tool_binding_service=tool_binding_service,
+            tool_registry=self._tool_registry,
+            tool_executor=self._tool_executor,
+            knowledge_service=knowledge_service,
+            retrieval_service=retrieval_service,
+            memory_service=memory_service,
+            limits=ExecutionLimits(
+                max_rounds=self._settings.tool_max_rounds,
+                max_calls_per_execution=self._settings.tool_max_calls_per_execution,
+                max_context_bytes=self._settings.tool_max_context_bytes,
+                knowledge_top_k=self._settings.knowledge_default_top_k,
+                knowledge_similarity_threshold=self._settings.knowledge_default_similarity_threshold,
+                knowledge_max_context_bytes=self._settings.knowledge_max_context_bytes,
+                memory_top_k=self._settings.memory_default_top_k,
+                memory_max_context_bytes=self._settings.memory_max_context_bytes,
+            ),
+        )
+        validator = WorkflowValidationService(
+            WorkflowValidationLimits(
+                max_nodes=self._settings.workflow_max_nodes,
+                max_edges=self._settings.workflow_max_edges,
+            )
+        )
+        def_service = WorkflowDefinitionService(session=session, validator=validator)
+        return WorkflowExecutionService(
+            session=session,
+            definition_service=def_service,
+            validator=validator,
+            agent_execution_service=agent_exec_service,
+            checkpointer=self._checkpointer,
+            retry_policy=self._retry_policy,
+            limits=WorkflowRunLimits(
+                max_agent_steps=self._settings.workflow_max_agent_steps,
+                max_duration_seconds=self._settings.workflow_max_duration_seconds,
+                max_input_bytes=self._settings.workflow_max_input_bytes,
+                max_state_bytes=self._settings.workflow_max_state_bytes,
+                recursion_limit=self._settings.workflow_recursion_limit,
+                max_attempts=self._settings.worker_max_attempts,
+            ),
+        )
+
+    async def _heartbeat_loop(self, job_id: uuid.UUID, done_event: asyncio.Event) -> None:
+        interval = min(
+            self._settings.worker_heartbeat_interval_seconds,
+            max(0.2, self._settings.worker_lease_duration_seconds / 3.0),
+        )
+        while not done_event.is_set():
+            try:
+                await asyncio.wait_for(done_event.wait(), timeout=interval)
+                return
+            except TimeoutError:
+                pass
+            async with self._db.session_factory() as hb_session:
+                queue = WorkflowJobQueue(hb_session, policy=self._retry_policy)
+                renewed = await queue.renew_lease(job_id=job_id, worker_id=self.worker_id)
+                if not renewed:
+                    return
+
+    async def _execute_claimed_job(self, job_id: uuid.UUID) -> None:
+        done_event = asyncio.Event()
+        hb_task = asyncio.create_task(self._heartbeat_loop(job_id, done_event))
+        try:
+            async with self._db.session_factory() as session:
+                job = await session.get(WorkflowExecutionJob, job_id)
+                if job is None:
+                    return
+                service = self._build_execution_service(session)
+                await service.execute_job(job=job, worker_id=self.worker_id)
+        finally:
+            done_event.set()
+            hb_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await hb_task
+
+    async def run_once(self) -> bool:
+        """Recover expired leases and claim+execute at most one available job."""
+        async with self._db.session_factory() as session:
+            queue = WorkflowJobQueue(session, policy=self._retry_policy)
+            await queue.recover_expired_leases()
+            job = await queue.claim_next_job(worker_id=self.worker_id)
+            if job is None:
+                return False
+            job_id = job.id
+
+        await self._execute_claimed_job(job_id)
+        return True
+
+    async def run_forever(self) -> None:
+        """Poll continuously until request_shutdown() is called, draining active tasks."""
+        logger.info(
+            "Starting AgentFlow worker id=%s concurrency=%d poll=%.2fs",
+            self.worker_id,
+            self._concurrency,
+            self._poll_interval,
+        )
+        try:
+            while not self._stop_event.is_set():
+                async with self._db.session_factory() as session:
+                    queue = WorkflowJobQueue(session, policy=self._retry_policy)
+                    requeued, failed = await queue.recover_expired_leases()
+                    if requeued or failed:
+                        logger.info(
+                            "Recovered expired leases requeued=%d failed=%d",
+                            requeued,
+                            failed,
+                        )
+
+                await self._semaphore.acquire()
+                try:
+                    async with self._db.session_factory() as session:
+                        queue = WorkflowJobQueue(session, policy=self._retry_policy)
+                        job = await queue.claim_next_job(worker_id=self.worker_id)
+                except Exception:
+                    self._semaphore.release()
+                    logger.exception("Error while polling durable job queue")
+                    await asyncio.sleep(self._poll_interval)
+                    continue
+
+                if job is None:
+                    self._semaphore.release()
+                    with suppress(TimeoutError):
+                        await asyncio.wait_for(self._stop_event.wait(), timeout=self._poll_interval)
+                    continue
+
+                job_id = job.id
+
+                async def _run_and_release(bound_job_id: uuid.UUID = job_id) -> None:
+                    try:
+                        await self._execute_claimed_job(bound_job_id)
+                    except Exception:
+                        logger.exception("Unhandled worker error for job=%s", bound_job_id)
+                    finally:
+                        self._semaphore.release()
+
+                task = asyncio.create_task(_run_and_release())
+                self._active_tasks.add(task)
+                task.add_done_callback(self._active_tasks.discard)
+        finally:
+            if self._active_tasks:
+                logger.info("Draining %d active worker task(s)...", len(self._active_tasks))
+                await asyncio.gather(*self._active_tasks, return_exceptions=True)
+            await self.close()
+
+    async def close(self) -> None:
+        if self._owns_providers:
+            for provider in self._providers.values():
+                await provider.close()
+        if self._owns_embedder:
+            await self._embedding_provider.close()
+        if self._owns_db:
+            await self._db.dispose()
+        logger.info("Worker stopped id=%s", self.worker_id)
+
+
+async def _main() -> None:
+    parser = argparse.ArgumentParser(description="AgentFlow durable workflow worker")
+    parser.add_argument("--once", action="store_true", help="Process at most one job and exit")
+    parser.add_argument("--concurrency", type=int, default=None, help="Max concurrent jobs")
+    parser.add_argument(
+        "--poll-interval", type=float, default=None, help="Seconds between queue polls"
+    )
+    parser.add_argument("--worker-id", type=str, default=None, help="Explicit worker identifier")
+    args = parser.parse_args()
+
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    worker = WorkflowWorker(
+        settings=settings,
+        worker_id=args.worker_id,
+        concurrency=args.concurrency,
+        poll_interval_seconds=args.poll_interval,
+    )
+
+    if args.once:
+        try:
+            processed = await worker.run_once()
+            logger.info("Worker --once finished (processed=%s)", processed)
+        finally:
+            await worker.close()
+        return
+
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        with suppress(NotImplementedError):
+            loop.add_signal_handler(sig, worker.request_shutdown)
+
+    await worker.run_forever()
+
+
+if __name__ == "__main__":
+    asyncio.run(_main())

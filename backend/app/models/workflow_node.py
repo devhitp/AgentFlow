@@ -29,12 +29,12 @@ def _utc_now() -> datetime:
 
 
 class WorkflowNode(Base):
-    """Node inside a Workflow DAG (start, agent, or end)."""
+    """Node inside a Workflow DAG (start, agent, approval, or end)."""
 
     __tablename__ = "workflow_nodes"
     __table_args__ = (
         UniqueConstraint("workflow_id", "node_key", name="uq_workflow_nodes_workflow_key"),
-        CheckConstraint("node_type IN ('start', 'agent', 'end')", name="type_valid"),
+        CheckConstraint("node_type IN ('start', 'agent', 'approval', 'end')", name="type_valid"),
         CheckConstraint("length(trim(node_key)) > 0", name="key_not_empty"),
     )
 

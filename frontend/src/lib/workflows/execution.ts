@@ -66,12 +66,19 @@ export function mapExecutionToNodeStates(
       let visual: VisualExecutionStatus = "idle";
       if (step.status === "succeeded") visual = "succeeded";
       else if (step.status === "failed") visual = "failed";
+      else if (step.status === "awaiting_approval") visual = "awaiting_approval";
+      else if (step.status === "cancelled") visual = "cancelled";
       else if (step.status === "running") visual = "running";
       states[node.id] = {
         status: visual,
         durationMs: step.duration_ms,
         step,
       };
+    } else if (
+      execution.status === "awaiting_approval" &&
+      execution.current_node_key === node.data.key
+    ) {
+      states[node.id] = { status: "awaiting_approval", durationMs: null, step: null };
     } else if (execution.status === "running" && execution.current_node_key === node.data.key) {
       states[node.id] = { status: "running", durationMs: null, step: null };
     }

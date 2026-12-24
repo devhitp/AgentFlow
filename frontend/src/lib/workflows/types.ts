@@ -2,8 +2,14 @@ import type { Edge, Node } from "@xyflow/react";
 
 import type { ConditionOperator, WorkflowEdge, WorkflowExecutionStatus, WorkflowStep } from "@/types/workflow";
 
-export type EditorNodeType = "start" | "agent" | "condition" | "end";
-export type VisualExecutionStatus = "idle" | "running" | "succeeded" | "failed";
+export type EditorNodeType = "start" | "agent" | "approval" | "condition" | "end";
+export type VisualExecutionStatus =
+  | "idle"
+  | "running"
+  | "awaiting_approval"
+  | "succeeded"
+  | "failed"
+  | "cancelled";
 
 export interface EditorNodeData extends Record<string, unknown> {
   nodeType: EditorNodeType;
@@ -16,6 +22,10 @@ export interface EditorNodeData extends Record<string, unknown> {
   agentModel?: string | null;
   agentIsActive?: boolean | null;
   promptTemplate?: string;
+  // Human approval node fields
+  instructions?: string;
+  contextTemplate?: string;
+  timeoutSeconds?: number | null;
   // Visual condition-node defaults applied to outgoing branches when compiling to backend edges.
   conditionField?: string;
   conditionOperator?: ConditionOperator;
@@ -57,9 +67,16 @@ export interface EditorSnapshot {
 export interface FlowCompilationResult {
   nodes: {
     key: string;
-    type: "start" | "agent" | "end";
+    type: "start" | "agent" | "approval" | "end";
     agent_id: string | null;
-    config: { prompt_template: string | null } | null;
+    config: {
+      prompt_template?: string | null;
+      display_name?: string | null;
+      description?: string | null;
+      instructions?: string | null;
+      context_template?: string | null;
+      timeout_seconds?: number | null;
+    } | null;
   }[];
   edges: WorkflowEdge[];
   errors: ValidationIssue[];

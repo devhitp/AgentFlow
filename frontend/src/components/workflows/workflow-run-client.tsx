@@ -3,17 +3,28 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, ArrowRight, CheckCircle2, Loader2, Play, XCircle } from "lucide-react";
-
 import {
-  formatDurationMs,
-  WorkflowStatusBadge,
-} from "@/components/workflows/workflow-status-badge";
+  ArrowLeft,
+  ArrowRight,
+  Ban,
+  CheckCircle2,
+  Loader2,
+  Play,
+  RefreshCw,
+  ShieldAlert,
+  XCircle,
+} from "lucide-react";
+
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  formatDurationMs,
+  WorkflowStatusBadge,
+} from "@/components/workflows/workflow-status-badge";
 import { ApiClientError, workflowsApi } from "@/lib/api-client";
+import { isTerminalExecutionStatus, pollExecutionStatus } from "@/lib/workflows/execution";
 import type { Workflow, WorkflowExecution } from "@/types/workflow";
 
 interface WorkflowRunClientProps {
@@ -26,7 +37,8 @@ export function WorkflowRunClient({ workflowId }: WorkflowRunClientProps) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [message, setMessage] = useState("");
-  const [running, setRunning] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
   const [result, setResult] = useState<WorkflowExecution | null>(null);
 
@@ -54,6 +66,25 @@ export function WorkflowRunClient({ workflowId }: WorkflowRunClientProps) {
     };
   }, [workflowId, router]);
 
+  useEffect(() => {
+    if (
+      !result ||
+      isTerminalExecutionStatus(result.status) ||
+      result.status === "awaiting_approval"
+    ) {
+      return;
+    }
+    const controller = new AbortController();
+    void pollExecutionStatus({
+      executionId: result.id,
+      fetchExecution: (id) => workflowsApi.getExecution(id),
+      onUpdate: (updated) => setResult(updated),
+      signal: controller.signal,
+      intervalMs: 1500,
+    });
+    return () => controller.abort();
+  }, [result]);
+
   async function handleRun(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const trimmed = message.trim();
@@ -64,7 +95,7 @@ export function WorkflowRunClient({ workflowId }: WorkflowRunClientProps) {
 
     setRunError(null);
     setResult(null);
-    setRunning(true);
+    setSubmitting(true);
     try {
       const exec = await workflowsApi.run(workflowId, trimmed);
       setResult(exec);
@@ -74,10 +105,36 @@ export function WorkflowRunClient({ workflowId }: WorkflowRunClientProps) {
         return;
       }
       setRunError(
-        error instanceof ApiClientError ? error.message : "Workflow execution failed."
+        error instanceof ApiClientError ? error.message : "Workflow execution failed to enqueue."
       );
     } finally {
-      setRunning(false);
+      setSubmitting(false);
+    }
+  }
+
+  async function handleCancel() {
+    if (!result) return;
+    setCancelling(true);
+    setRunError(null);
+    try {
+      const updated = await workflowsApi.cancelExecution(result.id);
+      setResult(updated);
+    } catch (error) {
+      setRunError(
+        error instanceof ApiClientError ? error.message : "Failed to cancel execution."
+      );
+    } finally {
+      setCancelling(false);
+    }
+  }
+
+  async function handleRefresh() {
+    if (!result) return;
+    try {
+      const latest = await workflowsApi.getExecution(result.id);
+      setResult(latest);
+    } catch {
+      // Keep current view on transient refresh error.
     }
   }
 
@@ -113,12 +170,31 @@ export function WorkflowRunClient({ workflowId }: WorkflowRunClientProps) {
     );
   }
 
-  const agentNodeKeys = workflow.nodes.filter((n) => n.type === "agent").map((n) => n.key);
+  const executableKeys = workflow.nodes
+    .filter((n) => n.type === "agent" || n.type === "approval")
+    .map((n) => n.key);
   const completedSet = new Set(
     (result?.steps ?? []).filter((s) => s.status === "succeeded").map((s) => s.node_key)
   );
   const failedSet = new Set(
     (result?.steps ?? []).filter((s) => s.status === "failed").map((s) => s.node_key)
+  );
+  const awaitingSet = new Set(
+    (result?.steps ?? []).filter((s) => s.status === "awaiting_approval").map((s) => s.node_key)
+  );
+  const isActiveRun = Boolean(
+    result &&
+      (result.status === "pending" ||
+        result.status === "queued" ||
+        result.status === "running" ||
+        result.status === "cancel_requested")
+  );
+  const canCancel = Boolean(
+    result &&
+      (result.status === "pending" ||
+        result.status === "queued" ||
+        result.status === "running" ||
+        result.status === "awaiting_approval")
   );
 
   return (
@@ -139,8 +215,8 @@ export function WorkflowRunClient({ workflowId }: WorkflowRunClientProps) {
           </Badge>
         </div>
         <p className="mt-1 text-sm text-muted-foreground">
-          Executes the compiled LangGraph StateGraph sequentially or along matched conditional
-          branches.
+          Enqueues a durable workflow job (HTTP 202) processed asynchronously by the AgentFlow
+          worker with persistent LangGraph checkpoints.
         </p>
       </div>
 
@@ -149,7 +225,9 @@ export function WorkflowRunClient({ workflowId }: WorkflowRunClientProps) {
           <CardTitle>Workflow Input</CardTitle>
           <CardDescription>
             Available inside node templates as{" "}
-            <code className="font-mono text-foreground">{"{{input.message}}"}</code>.
+            <code className="font-mono text-foreground">{"{{input.message}}"}</code>. Ensure{" "}
+            <code className="font-mono text-foreground">python -m app.worker</code> is running to
+            process queued runs.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -157,7 +235,7 @@ export function WorkflowRunClient({ workflowId }: WorkflowRunClientProps) {
             <Textarea
               value={message}
               onChange={(event) => setMessage(event.target.value)}
-              disabled={running || !workflow.is_active}
+              disabled={submitting || !workflow.is_active}
               placeholder={
                 workflow.is_active
                   ? "Describe the task for this workflow…"
@@ -175,17 +253,17 @@ export function WorkflowRunClient({ workflowId }: WorkflowRunClientProps) {
               </div>
             ) : null}
 
-            <div className="flex justify-end">
-              <Button type="submit" disabled={running || !workflow.is_active}>
-                {running ? (
+            <div className="flex justify-end gap-2">
+              <Button type="submit" disabled={submitting || !workflow.is_active}>
+                {submitting ? (
                   <>
                     <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                    Executing workflow…
+                    Enqueueing…
                   </>
                 ) : (
                   <>
                     <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                    Execute workflow
+                    Enqueue workflow
                   </>
                 )}
               </Button>
@@ -201,19 +279,22 @@ export function WorkflowRunClient({ workflowId }: WorkflowRunClientProps) {
         </CardHeader>
         <CardContent className="space-y-2">
           <div className="flex flex-wrap gap-2">
-            {agentNodeKeys.map((key) => {
+            {executableKeys.map((key) => {
               const isCompleted = completedSet.has(key);
               const isFailed = failedSet.has(key);
-              const isRunning = running && !isCompleted && !isFailed;
+              const isAwaiting = awaitingSet.has(key);
+              const isRunning = isActiveRun && result?.current_node_key === key;
               return (
                 <div
                   key={key}
                   className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/30 px-2.5 py-1.5 font-mono text-xs"
                 >
                   {isCompleted ? (
-                    <CheckCircle2 className="h-3.5 w-3.5 text-accent-brand" aria-hidden="true" />
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                   ) : isFailed ? (
                     <XCircle className="h-3.5 w-3.5 text-red-600 dark:text-red-400" aria-hidden="true" />
+                  ) : isAwaiting ? (
+                    <ShieldAlert className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
                   ) : isRunning ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" aria-hidden="true" />
                   ) : null}
@@ -227,27 +308,66 @@ export function WorkflowRunClient({ workflowId }: WorkflowRunClientProps) {
 
       {result ? (
         <Card>
-          <CardHeader className="flex flex-row items-start justify-between gap-4 space-y-0">
+          <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
-                <CardTitle>Execution Result</CardTitle>
+                <CardTitle>Execution Status</CardTitle>
                 <WorkflowStatusBadge status={result.status} />
               </div>
               <CardDescription>
-                Completed {result.completed_nodes}/{result.total_nodes} nodes in{" "}
-                {formatDurationMs(result.duration_ms)}.
+                Completed {result.completed_nodes}/{result.total_nodes} nodes ·{" "}
+                {formatDurationMs(result.duration_ms)} · attempts{" "}
+                {result.attempt_count ?? 0}/{result.max_attempts ?? 3}
               </CardDescription>
             </div>
-            <Button asChild variant="outline" size="sm">
-              <Link href={`/workflows/${workflow.id}/executions/${result.id}`}>
-                Full trace
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </Link>
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" variant="outline" size="sm" onClick={() => void handleRefresh()}>
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                Refresh
+              </Button>
+              {result.status === "awaiting_approval" ? (
+                <Button asChild size="sm">
+                  <Link href="/approvals">
+                    <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+                    Review approval
+                  </Link>
+                </Button>
+              ) : null}
+              {canCancel ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={cancelling}
+                  onClick={() => void handleCancel()}
+                >
+                  <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+                  {cancelling ? "Cancelling…" : "Cancel"}
+                </Button>
+              ) : null}
+              <Button asChild variant="outline" size="sm">
+                <Link href={`/workflows/${workflow.id}/executions/${result.id}`}>
+                  Full trace
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Link>
+              </Button>
+            </div>
           </CardHeader>
-          <CardContent>
-            <div className="whitespace-pre-wrap rounded-md border border-accent-brand/20 bg-card p-4 text-sm leading-relaxed text-foreground">
-              {String(result.output_json?.final_output ?? "No output produced.")}
+          <CardContent className="space-y-3">
+            {result.error_message ? (
+              <div className="rounded-md border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-700 dark:text-red-300">
+                {result.error_code ? `${result.error_code}: ` : ""}
+                {result.error_message}
+              </div>
+            ) : null}
+            <div className="whitespace-pre-wrap rounded-md border border-border bg-card p-4 text-sm leading-relaxed text-foreground">
+              {result.status === "awaiting_approval"
+                ? "Workflow is paused at a human approval checkpoint. Open the Approvals inbox to approve or reject continuation."
+                : result.output_json?.final_output
+                  ? String(result.output_json.final_output)
+                  : isActiveRun
+                    ? "Waiting for background worker execution…"
+                    : "No output produced."}
             </div>
           </CardContent>
         </Card>

@@ -504,8 +504,26 @@ async def test_workflow_node_uses_agent_rag_bindings_and_memory(
             headers=headers,
             json={"message": "Explain RAG"},
         )
-        assert run.status_code == 200
-        assert run.json()["status"] == "succeeded"
+        assert run.status_code == 202
+        exec_id = run.json()["id"]
+
+        from app.worker import WorkflowWorker
+
+        worker = WorkflowWorker(
+            settings=settings,
+            db_manager=db_manager,
+            providers={"ollama": llm},
+            embedding_provider=embedder,
+            vector_repository=repo,
+        )
+        try:
+            assert await worker.run_once() is True
+        finally:
+            await worker.close()
+
+        done = await client.get(f"/api/v1/workflow-executions/{exec_id}", headers=headers)
+        assert done.status_code == 200
+        assert done.json()["status"] == "succeeded"
 
         # Researcher received memory + untrusted knowledge; Writer did not.
         r_msgs = llm.requests[0].resolved_messages()

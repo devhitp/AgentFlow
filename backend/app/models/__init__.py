@@ -8,12 +8,15 @@ from app.models.document_chunk import DocumentChunk
 from app.models.execution import AgentExecution
 from app.models.knowledge_base import KnowledgeBase
 from app.models.knowledge_document import KnowledgeDocument
+from app.models.langgraph_checkpoint import LangGraphCheckpoint, LangGraphCheckpointWrite
 from app.models.tool_binding import AgentToolBinding
 from app.models.tool_call import AgentExecutionToolCall
 from app.models.user import User
 from app.models.workflow import Workflow
 from app.models.workflow_edge import WorkflowEdge
 from app.models.workflow_execution import WorkflowExecution
+from app.models.workflow_execution_approval import WorkflowExecutionApproval
+from app.models.workflow_execution_job import WorkflowExecutionJob
 from app.models.workflow_node import WorkflowNode
 from app.models.workflow_step import WorkflowStep
 
@@ -28,10 +31,14 @@ __all__ = [
     "DocumentChunk",
     "KnowledgeBase",
     "KnowledgeDocument",
+    "LangGraphCheckpoint",
+    "LangGraphCheckpointWrite",
     "User",
     "Workflow",
     "WorkflowEdge",
     "WorkflowExecution",
+    "WorkflowExecutionApproval",
+    "WorkflowExecutionJob",
     "WorkflowNode",
     "WorkflowStep",
 ]

@@ -1,21 +1,28 @@
-"""Service layer executing multi-agent workflows via LangGraph StateGraph."""
+"""Durable workflow execution service: async enqueue, checkpointed worker runs, cancellation."""
 
 from __future__ import annotations
 
 import asyncio
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 from fastapi import status
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.errors import GraphRecursionError
+from langgraph.types import Command
 from sqlalchemy import desc, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.errors import AppError
 from app.models.agent import Agent
 from app.models.workflow_execution import WorkflowExecution
+from app.models.workflow_execution_approval import WorkflowExecutionApproval
+from app.models.workflow_execution_job import WorkflowExecutionJob
 from app.models.workflow_step import WorkflowStep
 from app.services.execution import AgentExecutionService
 from app.services.workflow_definition import (
@@ -26,6 +33,7 @@ from app.services.workflow_definition import (
 from app.workflows.compiler import LangGraphWorkflowCompiler
 from app.workflows.executor import WorkflowNodeExecutor
 from app.workflows.persistence import WorkflowPersistenceService
+from app.workflows.queue import RetryPolicyConfig, WorkflowJobQueue
 from app.workflows.routing import WorkflowRoutingError
 from app.workflows.state import WorkflowState
 from app.workflows.validation import WorkflowValidationService
@@ -40,6 +48,7 @@ class WorkflowRunLimits:
     max_input_bytes: int = 16384
     max_state_bytes: int = 65536
     recursion_limit: int = 40
+    max_attempts: int = 3
 
 
 def _execution_not_found_error() -> AppError:
@@ -51,7 +60,7 @@ def _execution_not_found_error() -> AppError:
 
 
 class WorkflowExecutionService:
-    """Validates, compiles, executes via LangGraph, and persists multi-agent workflows."""
+    """Enqueues durable workflow executions, runs LangGraph checkpoints, and cancels safely."""
 
     def __init__(
         self,
@@ -61,6 +70,8 @@ class WorkflowExecutionService:
         validator: WorkflowValidationService,
         agent_execution_service: AgentExecutionService,
         compiler: LangGraphWorkflowCompiler | None = None,
+        checkpointer: BaseCheckpointSaver | None = None,
+        retry_policy: RetryPolicyConfig | None = None,
         limits: WorkflowRunLimits | None = None,
     ) -> None:
         self._session = session
@@ -68,17 +79,23 @@ class WorkflowExecutionService:
         self._validator = validator
         self._agent_execution_service = agent_execution_service
         self._compiler = compiler or LangGraphWorkflowCompiler()
+        self._checkpointer = checkpointer
         self._persistence = WorkflowPersistenceService(session)
         self._limits = limits or WorkflowRunLimits()
+        self._retry_policy = retry_policy or RetryPolicyConfig(
+            max_attempts=self._limits.max_attempts
+        )
+        self._queue = WorkflowJobQueue(session, policy=self._retry_policy)
 
-    async def run_workflow(
+    async def enqueue_workflow(
         self,
         *,
         owner_id: UUID,
         workflow_id: UUID,
         message: str,
+        idempotency_key: str | None = None,
     ) -> tuple[WorkflowExecution, dict[UUID, str]]:
-        """Execute an owned active workflow via a fresh compiled LangGraph StateGraph."""
+        """Validate and atomically persist a queued execution + durable queue job."""
         if len(message.encode("utf-8")) > self._limits.max_input_bytes:
             raise AppError(
                 "Workflow input message exceeds maximum allowed size.",
@@ -97,29 +114,164 @@ class WorkflowExecutionService:
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
 
+        if idempotency_key:
+            existing_stmt = select(WorkflowExecution).where(
+                WorkflowExecution.owner_id == owner_id,
+                WorkflowExecution.workflow_id == workflow.id,
+                WorkflowExecution.idempotency_key == idempotency_key,
+            )
+            existing = (await self._session.execute(existing_stmt)).scalar_one_or_none()
+            if existing is not None:
+                return await self.get_execution(owner_id=owner_id, execution_id=existing.id)
+
         node_schemas = [node_model_to_schema(n) for n in workflow.nodes]
         edge_schemas = [edge_model_to_schema(e) for e in workflow.edges]
 
-        # Re-validate DAG invariants and agent ownership/active status before execution.
+        # Re-validate DAG invariants and agent ownership/active status before enqueueing.
         self._validator.validate_graph(nodes=node_schemas, edges=edge_schemas)
-        owned_agents = await self._validator.validate_agent_ownership(
+        await self._validator.validate_agent_ownership(
             session=self._session,
             owner_id=owner_id,
             nodes=node_schemas,
         )
-        agent_names = {agent_id: agent.name for agent_id, agent in owned_agents.items()}
-        agent_node_count = sum(1 for n in node_schemas if n.type == "agent")
+        executable_node_count = sum(1 for n in node_schemas if n.type in ("agent", "approval"))
 
-        execution = await self._persistence.create_execution(
-            workflow_id=workflow.id,
-            owner_id=owner_id,
-            input_message=message,
-            total_nodes=agent_node_count,
-        )
-        await self._persistence.mark_running(execution)
+        try:
+            execution = await self._persistence.create_execution(
+                workflow_id=workflow.id,
+                owner_id=owner_id,
+                input_message=message,
+                total_nodes=executable_node_count,
+                status="queued",
+                idempotency_key=idempotency_key,
+                max_attempts=self._retry_policy.max_attempts,
+                commit=False,
+            )
+            await self._queue.enqueue_job(
+                workflow_execution_id=execution.id,
+                owner_id=owner_id,
+                job_type="start",
+                max_attempts=self._retry_policy.max_attempts,
+                commit=False,
+            )
+            await self._session.commit()
+        except IntegrityError as exc:
+            await self._session.rollback()
+            if idempotency_key:
+                retry_stmt = select(WorkflowExecution).where(
+                    WorkflowExecution.owner_id == owner_id,
+                    WorkflowExecution.workflow_id == workflow.id,
+                    WorkflowExecution.idempotency_key == idempotency_key,
+                )
+                existing = (await self._session.execute(retry_stmt)).scalar_one_or_none()
+                if existing is not None:
+                    return await self.get_execution(owner_id=owner_id, execution_id=existing.id)
+            raise AppError(
+                "Could not enqueue workflow execution.",
+                code="workflow_enqueue_conflict",
+                status_code=status.HTTP_409_CONFLICT,
+            ) from exc
+
+        return await self.get_execution(owner_id=owner_id, execution_id=execution.id)
+
+    async def execute_job(
+        self,
+        *,
+        job: WorkflowExecutionJob,
+        worker_id: str,
+    ) -> WorkflowExecution | None:
+        """Execute a claimed durable queue job inside a background worker runtime."""
+        job_id = job.id
+        job_owner_id = job.owner_id
+        job_exec_id = job.workflow_execution_id
+        job_attempt = job.attempt_count
+        job_type = job.job_type
+        job_resume_payload = job.resume_payload_json
+
+        execution = await self._session.get(WorkflowExecution, job_exec_id)
+        if execution is None:
+            await self._queue.cancel_job(
+                job_id=job_id,
+                worker_id=worker_id,
+                reason="Workflow execution record no longer exists",
+            )
+            return None
+
+        # Verify owner relationship matches job.
+        if execution.owner_id != job_owner_id:
+            await self._queue.fail_or_retry_job(
+                job_id=job_id,
+                worker_id=worker_id,
+                error_code="invalid_workflow_owner",
+                error_message="Execution ownership mismatch detected.",
+            )
+            return execution
+
+        # Handle terminal or cancelled executions before doing work.
+        if execution.status in ("succeeded", "failed", "cancelled"):
+            await self._queue.complete_job(job_id=job_id, worker_id=worker_id)
+            return execution
+
+        if execution.status == "cancel_requested":
+            await self._persistence.mark_terminal_failure(
+                execution=execution,
+                status="cancelled",
+                error_code="workflow_cancelled",
+                error_message="Workflow execution was cancelled before running.",
+                duration_ms=0,
+            )
+            await self._queue.cancel_job(job_id=job_id, worker_id=worker_id)
+            return execution
+
+        marked = await self._queue.mark_job_running(job_id=job_id, worker_id=worker_id)
+        if not marked:
+            return None
+
+        await self._persistence.mark_running(execution, attempt_count=job_attempt)
+
+        try:
+            workflow = await self._definition_service.get_workflow(
+                owner_id=execution.owner_id,
+                workflow_id=execution.workflow_id,
+            )
+            if not workflow.is_active:
+                raise AppError(
+                    "Inactive workflows cannot be executed",
+                    code="workflow_inactive",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
+            node_schemas = [node_model_to_schema(n) for n in workflow.nodes]
+            edge_schemas = [edge_model_to_schema(e) for e in workflow.edges]
+            self._validator.validate_graph(nodes=node_schemas, edges=edge_schemas)
+            await self._validator.validate_agent_ownership(
+                session=self._session,
+                owner_id=execution.owner_id,
+                nodes=node_schemas,
+            )
+        except AppError as exc:
+            await self._persistence.mark_terminal_failure(
+                execution=execution,
+                status="failed",
+                error_code=exc.code,
+                error_message=exc.message,
+                duration_ms=0,
+            )
+            await self._queue.fail_or_retry_job(
+                job_id=job_id,
+                worker_id=worker_id,
+                error_code=exc.code,
+                error_message=exc.message,
+            )
+            return execution
+
+        thread_id = execution.checkpoint_thread_id or str(execution.id)
+        if execution.checkpoint_thread_id is None:
+            execution.checkpoint_thread_id = thread_id
+            await self._session.commit()
 
         node_executor = WorkflowNodeExecutor(
-            owner_id=owner_id,
+            owner_id=execution.owner_id,
             execution=execution,
             agent_execution_service=self._agent_execution_service,
             persistence=self._persistence,
@@ -130,84 +282,48 @@ class WorkflowExecutionService:
             nodes=node_schemas,
             edges=edge_schemas,
             node_executor=node_executor,
+            checkpointer=self._checkpointer,
         )
-
-        initial_state: WorkflowState = {
-            "workflow_execution_id": str(execution.id),
-            "original_input": message,
-            "node_outputs": {},
-            "completed_nodes": [],
-            "current_node_key": None,
-            "last_output": "",
-            "step_results": [],
-            "route_decisions": [],
-            "error_code": None,
-            "error_message": None,
+        config = {
+            "configurable": {"thread_id": thread_id},
+            "recursion_limit": self._limits.recursion_limit,
         }
 
+        # Determine invoke input: resume from approval, recover from checkpoint, or start fresh.
+        graph_input: Any
+        if job_type == "resume":
+            graph_input = Command(resume=job_resume_payload or {"decision": "approved"})
+        else:
+            existing_checkpoint = (
+                await self._checkpointer.aget_tuple({"configurable": {"thread_id": thread_id}})
+                if self._checkpointer is not None
+                else None
+            )
+            if existing_checkpoint is not None:
+                # Crash recovery: resume from the latest saved LangGraph checkpoint.
+                graph_input = None
+            else:
+                initial_state: WorkflowState = {
+                    "workflow_execution_id": str(execution.id),
+                    "original_input": str(execution.input_json.get("message", "")),
+                    "node_outputs": {},
+                    "completed_nodes": [],
+                    "current_node_key": None,
+                    "last_output": "",
+                    "step_results": [],
+                    "route_decisions": [],
+                    "error_code": None,
+                    "error_message": None,
+                }
+                graph_input = initial_state
+
+        execution_id = execution.id
         started = time.perf_counter()
         try:
-            final_state: WorkflowState = await asyncio.wait_for(
-                compiled_graph.ainvoke(
-                    initial_state,
-                    config={"recursion_limit": self._limits.recursion_limit},
-                ),
+            final_state: dict[str, Any] = await asyncio.wait_for(
+                compiled_graph.ainvoke(graph_input, config=config),
                 timeout=self._limits.max_duration_seconds,
             )
-        except TimeoutError as exc:
-            duration_ms = int((time.perf_counter() - started) * 1000)
-            await self._persistence.mark_terminal_failure(
-                execution=execution,
-                status="failed",
-                error_code="workflow_timeout",
-                error_message=(
-                    f"Workflow exceeded maximum duration ({self._limits.max_duration_seconds:.0f}s)"
-                ),
-                duration_ms=duration_ms,
-            )
-            raise AppError(
-                "Workflow execution timed out",
-                code="workflow_timeout",
-                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            ) from exc
-        except GraphRecursionError as exc:
-            duration_ms = int((time.perf_counter() - started) * 1000)
-            await self._persistence.mark_terminal_failure(
-                execution=execution,
-                status="failed",
-                error_code="workflow_recursion_limit_exceeded",
-                error_message="Workflow exceeded LangGraph recursion limit",
-                duration_ms=duration_ms,
-            )
-            raise AppError(
-                "Workflow exceeded execution recursion limit",
-                code="workflow_recursion_limit_exceeded",
-                status_code=status.HTTP_400_BAD_REQUEST,
-            ) from exc
-        except WorkflowRoutingError as exc:
-            duration_ms = int((time.perf_counter() - started) * 1000)
-            await self._persistence.mark_terminal_failure(
-                execution=execution,
-                status="failed",
-                error_code=exc.code,
-                error_message=exc.message,
-                duration_ms=duration_ms,
-            )
-            raise AppError(
-                exc.message,
-                code=exc.code,
-                status_code=status.HTTP_400_BAD_REQUEST,
-            ) from exc
-        except AppError as exc:
-            duration_ms = int((time.perf_counter() - started) * 1000)
-            await self._persistence.mark_terminal_failure(
-                execution=execution,
-                status="failed",
-                error_code=exc.code,
-                error_message=exc.message,
-                duration_ms=duration_ms,
-            )
-            raise
         except asyncio.CancelledError:
             duration_ms = int((time.perf_counter() - started) * 1000)
             await self._session.rollback()
@@ -220,36 +336,236 @@ class WorkflowExecutionService:
                     duration_ms=duration_ms,
                 )
             )
-            raise
-        except Exception as exc:
+            await asyncio.shield(self._queue.cancel_job(job_id=job_id, worker_id=worker_id))
+            return execution
+        except TimeoutError:
+            duration_ms = int((time.perf_counter() - started) * 1000)
+            await self._session.rollback()
+            msg = f"Workflow exceeded maximum duration ({self._limits.max_duration_seconds:.0f}s)"
+            requeued, _, _ = await self._queue.fail_or_retry_job(
+                job_id=job_id,
+                worker_id=worker_id,
+                error_code="workflow_timeout",
+                error_message=msg,
+            )
+            if requeued:
+                await self._mark_requeued(execution_id, "workflow_timeout", msg)
+            else:
+                await self._persistence.mark_terminal_failure(
+                    execution=execution,
+                    status="failed",
+                    error_code="workflow_timeout",
+                    error_message=msg,
+                    duration_ms=duration_ms,
+                )
+            return execution
+        except GraphRecursionError:
+            duration_ms = int((time.perf_counter() - started) * 1000)
+            await self._session.rollback()
+            msg = "Workflow exceeded LangGraph recursion limit"
+            await self._persistence.mark_terminal_failure(
+                execution=execution,
+                status="failed",
+                error_code="workflow_recursion_limit_exceeded",
+                error_message=msg,
+                duration_ms=duration_ms,
+            )
+            await self._queue.fail_or_retry_job(
+                job_id=job_id,
+                worker_id=worker_id,
+                error_code="workflow_recursion_limit_exceeded",
+                error_message=msg,
+            )
+            return execution
+        except WorkflowRoutingError as exc:
             duration_ms = int((time.perf_counter() - started) * 1000)
             await self._session.rollback()
             await self._persistence.mark_terminal_failure(
                 execution=execution,
                 status="failed",
-                error_code="workflow_execution_error",
-                error_message="An unexpected error occurred during workflow execution",
+                error_code=exc.code,
+                error_message=exc.message,
                 duration_ms=duration_ms,
             )
-            raise AppError(
-                "An unexpected error occurred during workflow execution",
-                code="workflow_execution_error",
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            ) from exc
+            await self._queue.fail_or_retry_job(
+                job_id=job_id,
+                worker_id=worker_id,
+                error_code=exc.code,
+                error_message=exc.message,
+            )
+            return execution
+        except AppError as exc:
+            duration_ms = int((time.perf_counter() - started) * 1000)
+            await self._session.rollback()
+            requeued, _, _ = await self._queue.fail_or_retry_job(
+                job_id=job_id,
+                worker_id=worker_id,
+                error_code=exc.code,
+                error_message=exc.message,
+            )
+            if requeued:
+                await self._mark_requeued(execution_id, exc.code, exc.message)
+            else:
+                await self._persistence.mark_terminal_failure(
+                    execution=execution,
+                    status="failed",
+                    error_code=exc.code,
+                    error_message=exc.message,
+                    duration_ms=duration_ms,
+                )
+            return execution
+        except Exception:
+            duration_ms = int((time.perf_counter() - started) * 1000)
+            await self._session.rollback()
+            msg = "An unexpected error occurred during workflow execution"
+            requeued, _, _ = await self._queue.fail_or_retry_job(
+                job_id=job_id,
+                worker_id=worker_id,
+                error_code="workflow_execution_error",
+                error_message=msg,
+            )
+            if requeued:
+                await self._mark_requeued(execution_id, "workflow_execution_error", msg)
+            else:
+                await self._persistence.mark_terminal_failure(
+                    execution=execution,
+                    status="failed",
+                    error_code="workflow_execution_error",
+                    error_message=msg,
+                    duration_ms=duration_ms,
+                )
+            return execution
+
+        # Check for real LangGraph interrupt() (human approval node).
+        interrupts = final_state.get("__interrupt__")
+        if interrupts:
+            first_interrupt = interrupts[0]
+            payload = getattr(first_interrupt, "value", first_interrupt)
+            node_key = (
+                payload.get("node_key") if isinstance(payload, dict) else execution.current_node_key
+            )
+            await self._persistence.mark_awaiting_approval(
+                execution,
+                node_key=str(node_key or execution.current_node_key or ""),
+            )
+            await self._queue.complete_job(job_id=job_id, worker_id=worker_id)
+            return execution
+
+        # Check cooperative cancellation one final time before marking succeeded.
+        if await self._persistence.is_cancel_requested(execution.id):
+            duration_ms = int((time.perf_counter() - started) * 1000)
+            await self._persistence.mark_terminal_failure(
+                execution=execution,
+                status="cancelled",
+                error_code="workflow_cancelled",
+                error_message="Workflow execution was cancelled before finalization",
+                duration_ms=duration_ms,
+            )
+            await self._queue.cancel_job(job_id=job_id, worker_id=worker_id)
+            return execution
 
         duration_ms = int((time.perf_counter() - started) * 1000)
         await self._persistence.mark_succeeded(
             execution=execution,
             output_json={
-                "final_output": final_state["last_output"],
-                "completed_nodes": final_state["completed_nodes"],
-                "node_outputs": final_state["node_outputs"],
+                "final_output": final_state.get("last_output", ""),
+                "completed_nodes": final_state.get("completed_nodes", []),
+                "node_outputs": final_state.get("node_outputs", {}),
             },
             duration_ms=duration_ms,
         )
+        await self._queue.complete_job(job_id=job_id, worker_id=worker_id)
+        return execution
 
-        loaded = await self.get_execution(owner_id=owner_id, execution_id=execution.id)
-        return loaded[0], agent_names
+    async def _mark_requeued(
+        self,
+        execution_id: UUID,
+        error_code: str,
+        error_message: str,
+    ) -> None:
+        refreshed = await self._session.get(WorkflowExecution, execution_id)
+        if refreshed is None or refreshed.status in ("succeeded", "failed", "cancelled"):
+            return
+        refreshed.status = "queued"
+        refreshed.error_code = error_code[:64]
+        refreshed.error_message = error_message.strip()[:500]
+        refreshed.updated_at = datetime.now(UTC)
+        await self._session.commit()
+
+    async def cancel_execution(
+        self,
+        *,
+        owner_id: UUID,
+        execution_id: UUID,
+    ) -> tuple[WorkflowExecution, dict[UUID, str]]:
+        """Request cooperative cancellation of an owned workflow execution."""
+        execution, _ = await self.get_execution(owner_id=owner_id, execution_id=execution_id)
+
+        if execution.status == "cancelled":
+            return await self.get_execution(owner_id=owner_id, execution_id=execution_id)
+
+        if execution.status in ("succeeded", "failed"):
+            raise AppError(
+                f"Cannot cancel execution in terminal status '{execution.status}'.",
+                code="invalid_cancellation_state",
+                status_code=status.HTTP_409_CONFLICT,
+            )
+
+        now = datetime.now(UTC)
+        execution.cancel_requested_at = now
+        execution.updated_at = now
+
+        if execution.status in ("pending", "queued", "awaiting_approval"):
+            execution.status = "cancelled"
+            execution.current_node_key = None
+            execution.error_code = "workflow_cancelled"
+            execution.error_message = "Workflow execution was cancelled by the user."
+            execution.completed_at = now
+
+            await self._queue.cancel_jobs_for_execution(
+                workflow_execution_id=execution.id,
+                reason="Workflow execution was cancelled by the user.",
+                commit=False,
+            )
+            # Mark any pending approval requests as cancelled.
+            approvals = list(
+                (
+                    await self._session.execute(
+                        select(WorkflowExecutionApproval).where(
+                            WorkflowExecutionApproval.workflow_execution_id == execution.id,
+                            WorkflowExecutionApproval.status == "pending",
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for approval in approvals:
+                approval.status = "cancelled"
+                approval.decided_at = now
+                approval.updated_at = now
+            # Mark awaiting steps as cancelled.
+            steps = list(
+                (
+                    await self._session.execute(
+                        select(WorkflowStep).where(
+                            WorkflowStep.workflow_execution_id == execution.id,
+                            WorkflowStep.status == "awaiting_approval",
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for step in steps:
+                step.status = "cancelled"
+                step.completed_at = now
+        else:
+            # Currently running: worker will transition cleanly at the next safe boundary.
+            execution.status = "cancel_requested"
+
+        await self._session.commit()
+        return await self.get_execution(owner_id=owner_id, execution_id=execution_id)
 
     async def _get_agent_names(self, owner_id: UUID, agent_ids: set[UUID]) -> dict[UUID, str]:
         if not agent_ids:
@@ -286,7 +602,10 @@ class WorkflowExecutionService:
                 WorkflowExecution.owner_id == owner_id,
                 WorkflowExecution.workflow_id == workflow_id,
             )
-            .options(selectinload(WorkflowExecution.steps))
+            .options(
+                selectinload(WorkflowExecution.steps),
+                selectinload(WorkflowExecution.approvals),
+            )
             .order_by(desc(WorkflowExecution.created_at), desc(WorkflowExecution.id))
             .limit(limit)
             .offset(offset)
@@ -308,7 +627,10 @@ class WorkflowExecutionService:
                 WorkflowExecution.id == execution_id,
                 WorkflowExecution.owner_id == owner_id,
             )
-            .options(selectinload(WorkflowExecution.steps))
+            .options(
+                selectinload(WorkflowExecution.steps),
+                selectinload(WorkflowExecution.approvals),
+            )
         )
         execution = (await self._session.execute(stmt)).scalar_one_or_none()
         if execution is None:

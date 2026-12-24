@@ -39,8 +39,14 @@ Changing `AGENTFLOW_OLLAMA_EMBEDDING_MODEL` or `AGENTFLOW_EMBEDDING_DIMENSIONS` 
 # Backend (from backend/)
 .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-alembic upgrade head          # Applies 0001 -> 0002 -> 0003 -> 0004 -> 0005 -> 0006
+alembic upgrade head          # Applies 0001 -> 0002 -> 0003 -> 0004 -> 0005 -> 0006 -> 0007
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+
+# Background Worker (separate terminal, from backend/) — REQUIRED for queued workflows
+python -m app.worker
+# Optional flags:
+# python -m app.worker --concurrency 4 --poll-interval 0.5
+# python -m app.worker --once
 
 # Frontend (from frontend/)
 npm install

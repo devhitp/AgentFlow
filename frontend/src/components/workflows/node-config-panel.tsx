@@ -355,6 +355,78 @@ export function NodeConfigPanel({
         </div>
       ) : null}
 
+      {data.nodeType === "approval" ? (
+        <div className="space-y-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="approval-desc" className="text-[11px]">
+              Description
+            </Label>
+            <Input
+              id="approval-desc"
+              value={data.description ?? ""}
+              disabled={readOnly}
+              onChange={(event) => onUpdateNode(node.id, { description: event.target.value })}
+              placeholder="Optional summary shown in the approvals inbox"
+              className="h-8 text-xs"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="approval-instructions" className="text-[11px]">
+              Reviewer instructions
+            </Label>
+            <Textarea
+              id="approval-instructions"
+              rows={3}
+              value={data.instructions ?? ""}
+              disabled={readOnly}
+              onChange={(event) => onUpdateNode(node.id, { instructions: event.target.value })}
+              placeholder="Review the agent output before approving continuation."
+              className="text-xs"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="approval-context" className="text-[11px]">
+              Context template (optional)
+            </Label>
+            <Textarea
+              id="approval-context"
+              rows={2}
+              value={data.contextTemplate ?? ""}
+              disabled={readOnly}
+              onChange={(event) => onUpdateNode(node.id, { contextTemplate: event.target.value })}
+              placeholder="Defaults to previous step output"
+              className="font-mono text-[11px]"
+            />
+            <p className="text-[10px] text-muted-foreground">
+              Allowed:{" "}
+              <code className="font-mono text-foreground">{"{{input.message}}"}</code> or{" "}
+              <code className="font-mono text-foreground">{"{{steps.<key>.output}}"}</code>.
+            </p>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="approval-timeout" className="text-[11px]">
+              Expiration timeout (seconds, optional)
+            </Label>
+            <Input
+              id="approval-timeout"
+              type="number"
+              min={10}
+              max={604800}
+              value={data.timeoutSeconds ?? ""}
+              disabled={readOnly}
+              onChange={(event) => {
+                const raw = event.target.value.trim();
+                onUpdateNode(node.id, {
+                  timeoutSeconds: raw ? Math.max(10, Number.parseInt(raw, 10) || 10) : null,
+                });
+              }}
+              placeholder="No expiration"
+              className="h-8 font-mono text-xs"
+            />
+          </div>
+        </div>
+      ) : null}
+
       {data.nodeType === "condition" ? (
         <div className="space-y-3">
           <p className="text-[11px] leading-relaxed text-muted-foreground">

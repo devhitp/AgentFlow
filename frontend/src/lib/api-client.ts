@@ -31,6 +31,9 @@ import type {
   MemoryType,
 } from "@/types/knowledge";
 import type {
+  ApprovalListResponse,
+  ApprovalRequest,
+  ApprovalStatus,
   Workflow,
   WorkflowCreateInput,
   WorkflowExecution,
@@ -256,13 +259,22 @@ export const workflowsApi = {
     });
   },
 
-  run(workflowId: string, message: string): Promise<WorkflowExecution> {
+  run(workflowId: string, message: string, idempotencyKey?: string): Promise<WorkflowExecution> {
     return apiRequest<WorkflowExecution>(
       `/api/workflows/${encodeURIComponent(workflowId)}/run`,
       {
         method: "POST",
-        body: JSON.stringify({ message }),
+        body: JSON.stringify(
+          idempotencyKey ? { message, idempotency_key: idempotencyKey } : { message }
+        ),
       }
+    );
+  },
+
+  cancelExecution(executionId: string): Promise<WorkflowExecution> {
+    return apiRequest<WorkflowExecution>(
+      `/api/workflow-executions/${encodeURIComponent(executionId)}/cancel`,
+      { method: "POST" }
     );
   },
 
@@ -291,6 +303,45 @@ export const workflowsApi = {
     return apiRequest<WorkflowStep[]>(
       `/api/workflow-executions/${encodeURIComponent(executionId)}/steps`,
       { method: "GET" }
+    );
+  },
+};
+
+export const approvalsApi = {
+  list(params: { status?: ApprovalStatus; limit?: number; offset?: number } = {}): Promise<ApprovalListResponse> {
+    const search = new URLSearchParams();
+    if (params.status) search.set("status", params.status);
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    if (params.offset !== undefined) search.set("offset", String(params.offset));
+    const q = search.toString();
+    return apiRequest<ApprovalListResponse>(`/api/approvals${q ? `?${q}` : ""}`, {
+      method: "GET",
+    });
+  },
+
+  get(approvalId: string): Promise<ApprovalRequest> {
+    return apiRequest<ApprovalRequest>(`/api/approvals/${encodeURIComponent(approvalId)}`, {
+      method: "GET",
+    });
+  },
+
+  approve(approvalId: string, comment?: string): Promise<ApprovalRequest> {
+    return apiRequest<ApprovalRequest>(
+      `/api/approvals/${encodeURIComponent(approvalId)}/approve`,
+      {
+        method: "POST",
+        body: JSON.stringify(comment ? { comment } : {}),
+      }
+    );
+  },
+
+  reject(approvalId: string, comment?: string): Promise<ApprovalRequest> {
+    return apiRequest<ApprovalRequest>(
+      `/api/approvals/${encodeURIComponent(approvalId)}/reject`,
+      {
+        method: "POST",
+        body: JSON.stringify(comment ? { comment } : {}),
+      }
     );
   },
 };

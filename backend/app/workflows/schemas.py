@@ -9,8 +9,9 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models.workflow_execution import WorkflowExecutionStatus
+from app.models.workflow_execution_approval import ApprovalStatus
 
-WorkflowNodeType = Literal["start", "agent", "end"]
+WorkflowNodeType = Literal["start", "agent", "approval", "end"]
 ConditionOperator = Literal["equals", "not_equals", "contains", "not_empty"]
 
 MAX_WORKFLOW_NAME_LENGTH = 120
@@ -18,6 +19,9 @@ MAX_WORKFLOW_DESC_LENGTH = 2000
 MAX_PROMPT_TEMPLATE_LENGTH = 8000
 MAX_CONDITION_VALUE_LENGTH = 1000
 MAX_RUN_INPUT_LENGTH = 16000
+MAX_APPROVAL_INSTRUCTIONS_LENGTH = 4000
+MAX_APPROVAL_TIMEOUT_SECONDS = 604800  # 7 days
+MAX_DECISION_COMMENT_LENGTH = 2000
 
 
 class EdgeCondition(BaseModel):
@@ -46,11 +50,19 @@ class EdgeCondition(BaseModel):
 
 
 class WorkflowNodeConfig(BaseModel):
-    """Strict configuration allowed on an agent node."""
+    """Strict configuration allowed on agent and approval nodes."""
 
     model_config = ConfigDict(extra="forbid")
 
+    # Agent node field
     prompt_template: str | None = Field(default=None, max_length=MAX_PROMPT_TEMPLATE_LENGTH)
+
+    # Human approval node fields
+    display_name: str | None = Field(default=None, max_length=120)
+    description: str | None = Field(default=None, max_length=500)
+    instructions: str | None = Field(default=None, max_length=MAX_APPROVAL_INSTRUCTIONS_LENGTH)
+    context_template: str | None = Field(default=None, max_length=MAX_PROMPT_TEMPLATE_LENGTH)
+    timeout_seconds: int | None = Field(default=None, ge=10, le=MAX_APPROVAL_TIMEOUT_SECONDS)
 
 
 class WorkflowNodeCreate(BaseModel):
@@ -135,11 +147,12 @@ class WorkflowUpdate(BaseModel):
 
 
 class WorkflowRunRequest(BaseModel):
-    """Input payload for executing a workflow."""
+    """Input payload for asynchronously executing a workflow."""
 
     model_config = ConfigDict(extra="forbid")
 
     message: str = Field(min_length=1, max_length=MAX_RUN_INPUT_LENGTH)
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
 
     @field_validator("message")
     @classmethod
@@ -148,6 +161,61 @@ class WorkflowRunRequest(BaseModel):
         if not cleaned:
             raise ValueError("Message cannot be empty")
         return cleaned
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def strip_idempotency_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class ApprovalDecisionRequest(BaseModel):
+    """Optional comment attached to a human approval or rejection decision."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    comment: str | None = Field(default=None, max_length=MAX_DECISION_COMMENT_LENGTH)
+
+    @field_validator("comment")
+    @classmethod
+    def strip_comment(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class ApprovalResponse(BaseModel):
+    """Public representation of a persisted human-in-the-loop approval request."""
+
+    id: UUID
+    workflow_execution_id: UUID
+    workflow_id: UUID
+    workflow_name: str | None = None
+    owner_id: UUID
+    node_key: str
+    display_name: str
+    instructions: str
+    context_json: dict[str, Any] | None = None
+    status: ApprovalStatus
+    decision: str | None = None
+    decision_comment: str | None = None
+    reviewer_id: UUID | None = None
+    decided_at: datetime | None = None
+    expires_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ApprovalListResponse(BaseModel):
+    """Paginated list of human approval requests owned by the current user."""
+
+    items: list[ApprovalResponse]
+    total: int
+    limit: int
+    offset: int
 
 
 class WorkflowNodeResponse(BaseModel):
@@ -234,6 +302,9 @@ class WorkflowExecutionResponse(BaseModel):
     workflow_id: UUID
     owner_id: UUID
     status: WorkflowExecutionStatus
+    checkpoint_thread_id: str | None = None
+    attempt_count: int = 0
+    max_attempts: int = 3
     input_json: dict[str, Any]
     output_json: dict[str, Any] | None
     current_node_key: str | None
@@ -242,10 +313,15 @@ class WorkflowExecutionResponse(BaseModel):
     error_code: str | None
     error_message: str | None
     duration_ms: int | None
+    cancel_requested_at: datetime | None = None
+    paused_at: datetime | None = None
     started_at: datetime | None
     completed_at: datetime | None
     created_at: datetime
+    updated_at: datetime | None = None
+    pending_approval_id: UUID | None = None
     steps: list[WorkflowStepResponse] = Field(default_factory=list)
+    approvals: list[ApprovalResponse] = Field(default_factory=list)
 
 
 class WorkflowExecutionListResponse(BaseModel):

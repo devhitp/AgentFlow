@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, BookOpen, Brain, LayoutGrid, List, Loader2 } from "lucide-react";
+import { ArrowLeft, Ban, BookOpen, Brain, LayoutGrid, List, Loader2, ShieldAlert } from "lucide-react";
 
 import { WorkflowEditor } from "@/components/workflows/workflow-editor";
 import {
@@ -15,6 +15,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ApiClientError, agentsApi, executionsApi, workflowsApi } from "@/lib/api-client";
+import { isTerminalExecutionStatus, pollExecutionStatus } from "@/lib/workflows/execution";
 import type { Agent } from "@/types/agent";
 import type { ExecutionRecord } from "@/types/execution";
 import type { Workflow, WorkflowExecution } from "@/types/workflow";
@@ -35,8 +36,43 @@ export function WorkflowExecutionDetailClient({
   const [viewMode, setViewMode] = useState<"visual" | "steps">("visual");
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
   const [stepDetails, setStepDetails] = useState<Record<string, ExecutionRecord>>({});
   const [loadingDetailId, setLoadingDetailId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (
+      !execution ||
+      isTerminalExecutionStatus(execution.status) ||
+      execution.status === "awaiting_approval"
+    ) {
+      return;
+    }
+    const controller = new AbortController();
+    void pollExecutionStatus({
+      executionId: execution.id,
+      fetchExecution: (id) => workflowsApi.getExecution(id),
+      onUpdate: (updated) => setExecution(updated),
+      signal: controller.signal,
+      intervalMs: 1500,
+    });
+    return () => controller.abort();
+  }, [execution]);
+
+  async function handleCancel() {
+    if (!execution) return;
+    setCancelling(true);
+    try {
+      const updated = await workflowsApi.cancelExecution(execution.id);
+      setExecution(updated);
+    } catch (error) {
+      setErrorMessage(
+        error instanceof ApiClientError ? error.message : "Failed to cancel execution."
+      );
+    } finally {
+      setCancelling(false);
+    }
+  }
 
   async function handleLoadStepDetail(agentExecutionId: string) {
     if (stepDetails[agentExecutionId]) {
@@ -144,7 +180,31 @@ export function WorkflowExecutionDetailClient({
           </p>
         </div>
 
-        <div className="inline-flex rounded-md border border-border bg-card p-0.5 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          {execution.status === "awaiting_approval" ? (
+            <Button asChild size="sm">
+              <Link href="/approvals">
+                <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+                Review approval
+              </Link>
+            </Button>
+          ) : null}
+          {execution.status === "pending" ||
+          execution.status === "queued" ||
+          execution.status === "running" ||
+          execution.status === "awaiting_approval" ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={cancelling}
+              onClick={() => void handleCancel()}
+            >
+              <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+              {cancelling ? "Cancelling…" : "Cancel"}
+            </Button>
+          ) : null}
+          <div className="inline-flex rounded-md border border-border bg-card p-0.5 text-xs">
           <button
             type="button"
             onClick={() => setViewMode("visual")}
@@ -169,6 +229,7 @@ export function WorkflowExecutionDetailClient({
             <List className="h-3.5 w-3.5" aria-hidden="true" />
             Step List
           </button>
+          </div>
         </div>
       </div>
 

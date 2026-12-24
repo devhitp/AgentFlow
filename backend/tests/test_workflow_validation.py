@@ -222,7 +222,7 @@ def test_limits_routing_ambiguity_and_template_validation() -> None:
         )
 
     # Unknown template reference rejected
-    with pytest.raises(AppError, match="unknown agent node"):
+    with pytest.raises(AppError, match="unknown node"):
         validator.validate_graph(
             nodes=[start, _agent_node("a1", "{{steps.missing.output}}"), end],
             edges=[
@@ -286,3 +286,82 @@ def test_template_resolver_and_conditional_routing_dsl() -> None:
     # No matching route and no default raises WorkflowRoutingError
     with pytest.raises(WorkflowRoutingError):
         choose_next_node("research", edges, _state(last="completely unrelated"))
+
+
+def test_approval_node_validation_rules() -> None:
+    validator = WorkflowValidationService()
+    start = WorkflowNodeCreate(key="start", type="start")
+    agent = _agent_node("draft", "{{input.message}}")
+    end = WorkflowNodeCreate(key="end", type="end")
+
+    # Valid approval node with ancestor context_template
+    gate = WorkflowNodeCreate(
+        key="gate",
+        type="approval",
+        config=WorkflowNodeConfig(
+            display_name="Review Draft",
+            instructions="Check facts",
+            context_template="Draft: {{steps.draft.output}}",
+            timeout_seconds=300,
+        ),
+    )
+    res = validator.validate_graph(
+        nodes=[start, agent, gate, end],
+        edges=[
+            WorkflowEdgeCreate(source="start", target="draft"),
+            WorkflowEdgeCreate(source="draft", target="gate"),
+            WorkflowEdgeCreate(source="gate", target="end"),
+        ],
+    )
+    assert "gate" in res
+
+    # Approval node cannot specify agent_id
+    with pytest.raises(AppError, match="cannot define an agent_id"):
+        validator.validate_graph(
+            nodes=[
+                start,
+                WorkflowNodeCreate(key="bad_gate", type="approval", agent_id=uuid4()),
+                end,
+            ],
+            edges=[
+                WorkflowEdgeCreate(source="start", target="bad_gate"),
+                WorkflowEdgeCreate(source="bad_gate", target="end"),
+            ],
+        )
+
+    # Approval node cannot specify prompt_template
+    with pytest.raises(AppError, match="cannot define prompt_template"):
+        validator.validate_graph(
+            nodes=[
+                start,
+                WorkflowNodeCreate(
+                    key="bad_gate",
+                    type="approval",
+                    config=WorkflowNodeConfig(prompt_template="hi"),
+                ),
+                end,
+            ],
+            edges=[
+                WorkflowEdgeCreate(source="start", target="bad_gate"),
+                WorkflowEdgeCreate(source="bad_gate", target="end"),
+            ],
+        )
+
+    # Agent node cannot specify approval-only config fields
+    with pytest.raises(AppError, match="cannot define approval configuration fields"):
+        validator.validate_graph(
+            nodes=[
+                start,
+                WorkflowNodeCreate(
+                    key="bad_agent",
+                    type="agent",
+                    agent_id=uuid4(),
+                    config=WorkflowNodeConfig(instructions="review"),
+                ),
+                end,
+            ],
+            edges=[
+                WorkflowEdgeCreate(source="start", target="bad_agent"),
+                WorkflowEdgeCreate(source="bad_agent", target="end"),
+            ],
+        )

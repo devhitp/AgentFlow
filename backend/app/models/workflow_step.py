@@ -35,7 +35,10 @@ class WorkflowStep(Base):
     __tablename__ = "workflow_steps"
     __table_args__ = (
         CheckConstraint("sequence_number >= 1", name="seq_positive"),
-        CheckConstraint("status IN ('running', 'succeeded', 'failed')", name="status_valid"),
+        CheckConstraint(
+            "status IN ('running', 'awaiting_approval', 'succeeded', 'failed', 'cancelled')",
+            name="status_valid",
+        ),
         CheckConstraint("duration_ms IS NULL OR duration_ms >= 0", name="duration_ms_nn"),
         Index(
             "ix_workflow_steps_exec_seq",

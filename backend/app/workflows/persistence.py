@@ -6,10 +6,11 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import inspect
+from sqlalchemy import func, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.workflow_execution import WorkflowExecution
+from app.models.workflow_execution_approval import WorkflowExecutionApproval
 from app.models.workflow_step import WorkflowStep
 
 _MAX_ERROR_LENGTH = 500
@@ -28,24 +29,155 @@ class WorkflowPersistenceService:
         owner_id: UUID,
         input_message: str,
         total_nodes: int,
+        status: str = "queued",
+        idempotency_key: str | None = None,
+        max_attempts: int = 3,
+        commit: bool = True,
     ) -> WorkflowExecution:
+        import uuid as _uuid
+
+        exec_id = _uuid.uuid4()
         execution = WorkflowExecution(
+            id=exec_id,
             workflow_id=workflow_id,
             owner_id=owner_id,
-            status="pending",
+            status=status,
+            checkpoint_thread_id=str(exec_id),
+            idempotency_key=idempotency_key,
+            attempt_count=0,
+            max_attempts=max_attempts,
             input_json={"message": input_message},
             total_nodes=total_nodes,
             completed_nodes=0,
         )
         self._session.add(execution)
-        await self._session.commit()
-        await self._session.refresh(execution)
+        if commit:
+            await self._session.commit()
+            await self._session.refresh(execution)
+        else:
+            await self._session.flush()
         return execution
 
-    async def mark_running(self, execution: WorkflowExecution) -> None:
+    async def mark_running(self, execution: WorkflowExecution, *, attempt_count: int = 1) -> None:
+        now = datetime.now(UTC)
         execution.status = "running"
-        execution.started_at = datetime.now(UTC)
+        execution.paused_at = None
+        execution.attempt_count = max(execution.attempt_count, attempt_count)
+        if execution.started_at is None:
+            execution.started_at = now
+        execution.updated_at = now
         await self._session.commit()
+
+    async def mark_awaiting_approval(
+        self,
+        execution: WorkflowExecution,
+        *,
+        node_key: str,
+    ) -> None:
+        now = datetime.now(UTC)
+        execution.status = "awaiting_approval"
+        execution.current_node_key = node_key
+        execution.paused_at = now
+        execution.updated_at = now
+        await self._session.commit()
+
+    async def is_cancel_requested(self, execution_id: UUID) -> bool:
+        stmt = select(WorkflowExecution.status).where(WorkflowExecution.id == execution_id)
+        current_status = (await self._session.execute(stmt)).scalar_one_or_none()
+        return current_status in ("cancel_requested", "cancelled")
+
+    async def next_sequence_number(self, execution_id: UUID) -> int:
+        stmt = select(func.coalesce(func.max(WorkflowStep.sequence_number), 0)).where(
+            WorkflowStep.workflow_execution_id == execution_id
+        )
+        current_max = int((await self._session.execute(stmt)).scalar_one())
+        return current_max + 1
+
+    async def get_step_for_node(
+        self,
+        *,
+        workflow_execution_id: UUID,
+        node_key: str,
+    ) -> WorkflowStep | None:
+        stmt = (
+            select(WorkflowStep)
+            .where(
+                WorkflowStep.workflow_execution_id == workflow_execution_id,
+                WorkflowStep.node_key == node_key,
+            )
+            .order_by(WorkflowStep.sequence_number.desc())
+            .limit(1)
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def get_or_create_approval(
+        self,
+        *,
+        execution: WorkflowExecution,
+        node_key: str,
+        display_name: str,
+        instructions: str,
+        context_json: dict[str, Any] | None,
+        expires_at: datetime | None,
+    ) -> WorkflowExecutionApproval:
+        stmt = select(WorkflowExecutionApproval).where(
+            WorkflowExecutionApproval.workflow_execution_id == execution.id,
+            WorkflowExecutionApproval.node_key == node_key,
+        )
+        existing = (await self._session.execute(stmt)).scalar_one_or_none()
+        if existing is not None:
+            return existing
+
+        approval = WorkflowExecutionApproval(
+            workflow_execution_id=execution.id,
+            workflow_id=execution.workflow_id,
+            owner_id=execution.owner_id,
+            node_key=node_key,
+            display_name=display_name[:120],
+            instructions=instructions,
+            context_json=context_json,
+            status="pending",
+            expires_at=expires_at,
+        )
+        self._session.add(approval)
+        await self._session.commit()
+        await self._session.refresh(approval)
+        return approval
+
+    async def create_awaiting_approval_step(
+        self,
+        *,
+        workflow_execution_id: UUID,
+        node_key: str,
+        approval_id: UUID,
+        display_name: str,
+        instructions: str,
+    ) -> WorkflowStep:
+        existing = await self.get_step_for_node(
+            workflow_execution_id=workflow_execution_id,
+            node_key=node_key,
+        )
+        if existing is not None:
+            return existing
+
+        seq = await self.next_sequence_number(workflow_execution_id)
+        step = WorkflowStep(
+            workflow_execution_id=workflow_execution_id,
+            node_key=node_key,
+            agent_id=None,
+            sequence_number=seq,
+            status="awaiting_approval",
+            input_json={
+                "approval_id": str(approval_id),
+                "display_name": display_name,
+                "instructions": instructions,
+            },
+            started_at=datetime.now(UTC),
+        )
+        self._session.add(step)
+        await self._session.commit()
+        await self._session.refresh(step)
+        return step
 
     async def set_current_node(self, execution: WorkflowExecution, node_key: str) -> None:
         execution.current_node_key = node_key
@@ -142,7 +274,10 @@ class WorkflowPersistenceService:
             else None
         )
         target = refreshed if refreshed is not None else execution
+        if target.status in ("succeeded", "failed", "cancelled"):
+            return
         target.status = status
+        target.current_node_key = None
         target.error_code = error_code[:64]
         target.error_message = error_message.strip()[:_MAX_ERROR_LENGTH]
         target.duration_ms = max(0, duration_ms)

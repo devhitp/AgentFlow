@@ -9,7 +9,8 @@ import {
   type EdgeChangeset,
   type NodeChangeset,
 } from "@xyflow/react";
-import { Loader2, Play, RefreshCw } from "lucide-react";
+import Link from "next/link";
+import { Ban, Loader2, Play, RefreshCw, ShieldAlert } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -246,9 +247,15 @@ function WorkflowEditorInner({
     return () => window.removeEventListener("keydown", handler);
   }, [handleRedo, handleUndo, readOnly]);
 
-  // Poll non-terminal execution records cleanly with abort cleanup.
+  // Poll active (queued/running/cancel_requested) executions; stop on terminal or awaiting_approval.
   useEffect(() => {
-    if (!execution || isTerminalExecutionStatus(execution.status)) return;
+    if (
+      !execution ||
+      isTerminalExecutionStatus(execution.status) ||
+      execution.status === "awaiting_approval"
+    ) {
+      return;
+    }
     const controller = new AbortController();
     void pollExecutionStatus({
       executionId: execution.id,
@@ -553,6 +560,29 @@ function WorkflowEditorInner({
     }
   }, [execution]);
 
+  const handleCancelExecution = useCallback(async () => {
+    if (!execution) return;
+    setRefreshingExec(true);
+    try {
+      const latest = await workflowsApi.cancelExecution(execution.id);
+      setExecution(latest);
+    } catch (error) {
+      setServerError(
+        error instanceof ApiClientError ? error.message : "Failed to cancel execution."
+      );
+    } finally {
+      setRefreshingExec(false);
+    }
+  }, [execution]);
+
+  const canCancelExecution = Boolean(
+    execution &&
+      (execution.status === "pending" ||
+        execution.status === "queued" ||
+        execution.status === "running" ||
+        execution.status === "awaiting_approval")
+  );
+
   const saveState: SaveState = saving
     ? "saving"
     : saveFailed
@@ -687,10 +717,37 @@ function WorkflowEditorInner({
                   <p className="font-mono text-[10px] text-muted-foreground">
                     id: {execution.id}
                   </p>
+                  {execution.checkpoint_thread_id ? (
+                    <p className="font-mono text-[10px] text-muted-foreground">
+                      thread: {execution.checkpoint_thread_id.slice(0, 8)}… · attempts:{" "}
+                      {execution.attempt_count ?? 0}/{execution.max_attempts ?? 3}
+                    </p>
+                  ) : null}
                   <p className="text-muted-foreground">
                     Completed {execution.completed_nodes} of {execution.total_nodes} nodes in{" "}
                     {formatDurationMs(execution.duration_ms)}.
                   </p>
+                  {execution.status === "awaiting_approval" ? (
+                    <Button asChild size="sm" className="w-full">
+                      <Link href="/approvals">
+                        <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+                        Review pending approval
+                      </Link>
+                    </Button>
+                  ) : null}
+                  {canCancelExecution ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="w-full"
+                      disabled={refreshingExec}
+                      onClick={() => void handleCancelExecution()}
+                    >
+                      <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+                      Cancel execution
+                    </Button>
+                  ) : null}
                   {execution.error_message ? (
                     <div className="rounded border border-red-500/30 bg-red-500/10 p-2.5 text-[11px] text-red-700 dark:text-red-300">
                       {execution.error_code ? `${execution.error_code}: ` : ""}
@@ -768,8 +825,9 @@ function WorkflowEditorInner({
               </p>
             ) : null}
             <p className="text-[10px] text-muted-foreground">
-              Note: Sprint 7 executes synchronously via the existing backend API. Pause, resume,
-              and durable cancellation are not supported yet.
+              Note: Executions are enqueued durably (HTTP 202) and processed asynchronously by the
+              AgentFlow worker process. Ensure <code className="font-mono">python -m app.worker</code>{" "}
+              is running.
             </p>
             <DialogFooter>
               <Button

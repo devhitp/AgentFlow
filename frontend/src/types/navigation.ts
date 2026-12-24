@@ -4,6 +4,7 @@ export type NavIconName =
   | "layout-dashboard"
   | "bot"
   | "workflow"
+  | "shield-check"
   | "wrench"
   | "activity"
   | "flask-conical"

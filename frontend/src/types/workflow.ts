@@ -1,11 +1,16 @@
-export type WorkflowNodeType = "start" | "agent" | "end";
+export type WorkflowNodeType = "start" | "agent" | "approval" | "end";
 export type ConditionOperator = "equals" | "not_equals" | "contains" | "not_empty";
 export type WorkflowExecutionStatus =
   | "pending"
+  | "queued"
   | "running"
+  | "awaiting_approval"
+  | "cancel_requested"
   | "succeeded"
   | "failed"
   | "cancelled";
+
+export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired" | "cancelled";
 
 export interface EdgeCondition {
   field: string;
@@ -16,6 +21,38 @@ export interface EdgeCondition {
 
 export interface WorkflowNodeConfig {
   prompt_template?: string | null;
+  display_name?: string | null;
+  description?: string | null;
+  instructions?: string | null;
+  context_template?: string | null;
+  timeout_seconds?: number | null;
+}
+
+export interface ApprovalRequest {
+  id: string;
+  workflow_execution_id: string;
+  workflow_id: string;
+  workflow_name?: string | null;
+  owner_id: string;
+  node_key: string;
+  display_name: string;
+  instructions: string;
+  context_json: Record<string, unknown> | null;
+  status: ApprovalStatus;
+  decision: string | null;
+  decision_comment: string | null;
+  reviewer_id: string | null;
+  decided_at: string | null;
+  expires_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ApprovalListResponse {
+  items: ApprovalRequest[];
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface WorkflowNode {
@@ -104,6 +141,9 @@ export interface WorkflowExecution {
   workflow_id: string;
   owner_id: string;
   status: WorkflowExecutionStatus;
+  checkpoint_thread_id?: string | null;
+  attempt_count?: number;
+  max_attempts?: number;
   input_json: Record<string, unknown>;
   output_json: Record<string, unknown> | null;
   current_node_key: string | null;
@@ -112,10 +152,15 @@ export interface WorkflowExecution {
   error_code: string | null;
   error_message: string | null;
   duration_ms: number | null;
+  cancel_requested_at?: string | null;
+  paused_at?: string | null;
   started_at: string | null;
   completed_at: string | null;
   created_at: string;
+  updated_at?: string | null;
+  pending_approval_id?: string | null;
   steps: WorkflowStep[];
+  approvals?: ApprovalRequest[];
 }
 
 export interface WorkflowExecutionListResponse {

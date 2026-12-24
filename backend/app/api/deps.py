@@ -22,6 +22,7 @@ from app.knowledge.retrieval import (
 from app.models.user import User
 from app.providers.base import ModelProvider
 from app.services.agent import AgentService
+from app.services.approval_service import ApprovalService
 from app.services.auth import AuthService
 from app.services.execution import AgentExecutionService, ExecutionLimits
 from app.services.knowledge_service import KnowledgeService
@@ -31,6 +32,8 @@ from app.services.workflow_definition import WorkflowDefinitionService
 from app.services.workflow_execution import WorkflowExecutionService, WorkflowRunLimits
 from app.tools.executor import ToolExecutor
 from app.tools.registry import ToolRegistry
+from app.workflows.checkpointer import AsyncSQLAlchemyCheckpointSaver
+from app.workflows.queue import RetryPolicyConfig
 from app.workflows.validation import WorkflowValidationLimits, WorkflowValidationService
 
 _bearer_scheme = HTTPBearer(auto_error=False)
@@ -209,6 +212,7 @@ def get_workflow_definition_service(
 
 
 def get_workflow_execution_service(
+    request: Request,
     session: Annotated[AsyncSession, Depends(get_db_session)],
     definition_service: Annotated[
         WorkflowDefinitionService, Depends(get_workflow_definition_service)
@@ -217,19 +221,43 @@ def get_workflow_execution_service(
     agent_execution_service: Annotated[AgentExecutionService, Depends(get_execution_service)],
     settings: Annotated[Settings, Depends(get_app_settings)],
 ) -> WorkflowExecutionService:
+    db_manager: DatabaseManager = request.app.state.db
+    checkpointer = AsyncSQLAlchemyCheckpointSaver(db_manager.session_factory)
+    retry_policy = RetryPolicyConfig(
+        lease_duration_seconds=settings.worker_lease_duration_seconds,
+        max_attempts=settings.worker_max_attempts,
+        retry_base_seconds=settings.worker_retry_base_seconds,
+        retry_max_seconds=settings.worker_retry_max_seconds,
+    )
     return WorkflowExecutionService(
         session=session,
         definition_service=definition_service,
         validator=validator,
         agent_execution_service=agent_execution_service,
+        checkpointer=checkpointer,
+        retry_policy=retry_policy,
         limits=WorkflowRunLimits(
             max_agent_steps=settings.workflow_max_agent_steps,
             max_duration_seconds=settings.workflow_max_duration_seconds,
             max_input_bytes=settings.workflow_max_input_bytes,
             max_state_bytes=settings.workflow_max_state_bytes,
             recursion_limit=settings.workflow_recursion_limit,
+            max_attempts=settings.worker_max_attempts,
         ),
     )
+
+
+def get_approval_service(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
+) -> ApprovalService:
+    retry_policy = RetryPolicyConfig(
+        lease_duration_seconds=settings.worker_lease_duration_seconds,
+        max_attempts=settings.worker_max_attempts,
+        retry_base_seconds=settings.worker_retry_base_seconds,
+        retry_max_seconds=settings.worker_retry_max_seconds,
+    )
+    return ApprovalService(session=session, retry_policy=retry_policy)
 
 
 async def get_current_user(
@@ -262,5 +290,6 @@ WorkflowDefinitionServiceDep = Annotated[
 WorkflowExecutionServiceDep = Annotated[
     WorkflowExecutionService, Depends(get_workflow_execution_service)
 ]
+ApprovalServiceDep = Annotated[ApprovalService, Depends(get_approval_service)]
 OllamaProviderDep = Annotated[ModelProvider, Depends(get_ollama_provider)]
 CurrentUser = Annotated[User, Depends(get_current_user)]

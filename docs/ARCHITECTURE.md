@@ -135,4 +135,31 @@
 - Reuses all existing Sprint 5/6 `HttpOnly` cookie BFF routes (`/api/workflows/*`, `/api/workflow-executions/*`, `/api/agents`, `/api/executions/[id]`). No JWTs are stored in browser storage.
 
 ### Current Execution Limitations
-- The existing backend `POST /api/v1/workflows/{id}/run` endpoint executes synchronously via LangGraph. Pause, resume, and durable execution cancellation are not yet implemented; the UI explicitly omits fake pause/resume/cancel buttons.
+- Cooperative cancellation checks happen at safe node boundaries; an already-in-flight external HTTP call to Ollama cannot always be forcibly interrupted mid-token.
+- SQLite is supported for local development and deterministic tests, not for multi-host production `FOR UPDATE SKIP LOCKED` locking guarantees.
+
+## 9. Durable Execution, Checkpointing & Human Approvals (Sprint 8)
+
+### Execution Lifecycle
+`API POST /workflows/{id}/run` → Validate DAG & active owned agents → Atomically persist `workflow_executions` (`status="queued"`) + `workflow_execution_jobs` (`job_type="start"`) → Return `202 Accepted` → Background `WorkflowWorker` claims job with lease → Runs compiled LangGraph `StateGraph` with persistent checkpointer →
+- On completion: marks execution `succeeded` and job `completed`.
+- On `approval` node `interrupt()`: saves LangGraph checkpoint, persists `workflow_execution_approvals` (`pending`), marks execution `awaiting_approval`, completes queue job (releasing worker slot).
+- On owner `POST /approvals/{id}/approve`: atomically marks approval `approved`, sets execution `queued`, enqueues `job_type="resume"` with `Command(resume=...)` payload.
+- On owner `POST /approvals/{id}/reject`: atomically marks approval `rejected`, cancels queued jobs, marks step & execution `failed` (`approval_rejected`).
+- On transient failure / expired lease: re-queues with bounded exponential backoff up to `max_attempts`; resumes from latest saved checkpoint so already-completed nodes are not re-executed.
+
+### Three Distinct Persistence Layers
+1. **Durable Job Queue (`workflow_execution_jobs`)**: Tracks scheduling, worker leases, heartbeats, attempts, and crash recovery.
+2. **LangGraph Checkpoints (`langgraph_checkpoints`, `langgraph_checkpoint_writes`)**: Custom `AsyncSQLAlchemyCheckpointSaver(BaseCheckpointSaver)` storing serialized graph state via LangGraph's `JsonPlusSerializer` using our existing async SQLAlchemy engine (`asyncpg` / `aiosqlite`) — avoiding a separate `psycopg` pool. Strictly scoped by `thread_id = str(execution.id)`.
+3. **Application Observability (`workflow_executions`, `workflow_steps`, `workflow_execution_approvals`)**: Stores user-facing statuses, inputs/outputs, durations, errors, and human decisions.
+
+### Sprint 8 API Endpoints
+
+| Method | Path | Status | Description |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/workflows/{workflow_id}/run` | `202` | Validate & enqueue durable execution (`Idempotency-Key` supported) |
+| `POST` | `/api/v1/workflow-executions/{execution_id}/cancel` | `200` | Cooperative cancellation (`queued`/`awaiting_approval`/`running`) |
+| `GET` | `/api/v1/approvals` | `200` | Paginated owner-scoped approvals (`?status=pending`) |
+| `GET` | `/api/v1/approvals/{approval_id}` | `200` | Single owned approval (`404` cross-user) |
+| `POST` | `/api/v1/approvals/{approval_id}/approve` | `200` | Idempotent approve + atomic resume job enqueue |
+| `POST` | `/api/v1/approvals/{approval_id}/reject` | `200` | Idempotent reject + terminate workflow execution |

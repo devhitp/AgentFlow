@@ -365,11 +365,11 @@ export function validateWorkflowGraph(
         } else {
           const refKey = match[1];
           const targetNode = nodeMap.get(refKey);
-          if (!targetNode || targetNode.type !== "agent") {
+          if (!targetNode || (targetNode.type !== "agent" && targetNode.type !== "approval")) {
             issues.push({
               id: `unknown-cond-node-${sourceKey}-${refKey}`,
               severity: "error",
-              message: `Condition on '${sourceKey}' references unknown agent node '${refKey}'.`,
+              message: `Condition on '${sourceKey}' references unknown node '${refKey}'.`,
               nodeId: nodeIdByKey.get(sourceKey),
             });
           } else if (refKey !== sourceKey && !ancestors.get(sourceKey)?.has(refKey)) {
@@ -385,10 +385,16 @@ export function validateWorkflowGraph(
     }
   }
 
-  // Validate prompt templates on agent nodes.
+  // Validate prompt templates on agent nodes and context templates on approval nodes.
   for (const node of compiled.nodes) {
-    if (node.type !== "agent" || !node.config?.prompt_template) continue;
-    const { refs, malformed } = extractTemplateRefs(node.config.prompt_template);
+    const template =
+      node.type === "agent"
+        ? node.config?.prompt_template
+        : node.type === "approval"
+          ? node.config?.context_template
+          : null;
+    if (!template) continue;
+    const { refs, malformed } = extractTemplateRefs(template);
     if (malformed) {
       issues.push({
         id: `malformed-tpl-${node.key}`,
@@ -412,11 +418,11 @@ export function validateWorkflowGraph(
       }
       const refKey = match[1];
       const refNode = nodeMap.get(refKey);
-      if (!refNode || refNode.type !== "agent") {
+      if (!refNode || (refNode.type !== "agent" && refNode.type !== "approval")) {
         issues.push({
           id: `unknown-tpl-node-${node.key}-${refKey}`,
           severity: "error",
-          message: `Template on '${node.key}' references unknown agent node '${refKey}'.`,
+          message: `Template on '${node.key}' references unknown node '${refKey}'.`,
           nodeId: nodeIdByKey.get(node.key),
         });
       } else if (!ancestors.get(node.key)?.has(refKey)) {

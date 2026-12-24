@@ -47,8 +47,17 @@ AgentFlow is an AI Agent Management and Orchestration Platform for developers an
 - **FR-7.4:** Bounded undo/redo history, dirty tracking, `beforeunload` warning, save/load roundtrips via existing HttpOnly BFF routes.
 - **FR-7.5:** Visual execution trace mapping real persisted backend workflow steps onto graph nodes (`idle`, `running`, `succeeded`, `failed`) with node inspector showing outputs, errors, durations, tool calls, and Sprint 6 RAG sources.
 
-## 3. Planned Capabilities (Sprint 8–11)
-- Redis/Celery async background execution & cancellation, streaming SSE traces, evaluations, durable PostgreSQL checkpointing, auth hardening, and Docker packaging.
+### Sprint 8 — Durable Execution & Human-in-the-Loop
+- **FR-8.1:** Asynchronous workflow enqueue (`POST /api/v1/workflows/{id}/run` → `202 Accepted`) with atomic execution + durable queue job persistence and `Idempotency-Key` support.
+- **FR-8.2:** Database-backed durable queue (`workflow_execution_jobs`) with transactional PostgreSQL `FOR UPDATE SKIP LOCKED` claiming, worker leases, heartbeats, crash recovery, and bounded exponential retry backoff.
+- **FR-8.3:** Independent background worker process (`python -m app.worker`) supporting concurrency limits, graceful shutdown, and checkpoint-based recovery.
+- **FR-8.4:** Persistent LangGraph checkpointing (`AsyncSQLAlchemyCheckpointSaver` over `langgraph_checkpoints` / `langgraph_checkpoint_writes`) strictly isolated by execution `thread_id`.
+- **FR-8.5:** First-class `approval` node using real LangGraph `interrupt()` / `Command(resume=...)` with owner-scoped, idempotent approve/reject decisions, expiration handling, and worker release while paused.
+- **FR-8.6:** Cooperative cancellation across `queued`, `awaiting_approval`, and `running` (`cancel_requested`) executions.
+- **FR-8.7:** Frontend `/approvals` inbox, `Approval` node in the visual editor, status polling, and cancel/review controls.
+
+## 3. Planned Capabilities (Sprint 9–11)
+- Evaluation datasets & regression suite, auth hardening (refresh-token rotation, workspaces, RBAC), SSE streaming traces, and Docker packaging.
 
 ## 4. Non-Functional & Security Requirements
 - Strict owner scoping on every workflow, agent, and execution endpoint (uniform `404`).

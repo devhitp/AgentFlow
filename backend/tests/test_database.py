@@ -115,6 +115,7 @@ def test_alembic_configuration_and_offline_postgres_sql(
     script = ScriptDirectory.from_config(cfg)
     revisions = [rev.revision for rev in script.walk_revisions()]
     assert revisions == [
+        "0007_add_durable_execution_and_approvals",
         "0006_add_rag_and_memory",
         "0005_create_workflows_tables",
         "0004_add_agent_tools_and_tool_calls",
@@ -136,6 +137,14 @@ def test_alembic_configuration_and_offline_postgres_sql(
     assert "CREATE TABLE workflow_edges" in generated_sql
     assert "CREATE TABLE workflow_executions" in generated_sql
     assert "CREATE TABLE workflow_steps" in generated_sql
+    assert "CREATE TABLE workflow_execution_jobs" in generated_sql
+    assert "CREATE TABLE workflow_execution_approvals" in generated_sql
+    assert "CREATE TABLE langgraph_checkpoints" in generated_sql
+    assert "CREATE TABLE langgraph_checkpoint_writes" in generated_sql
+    assert "awaiting_approval" in generated_sql
+    assert "checkpoint_thread_id" in generated_sql
+    assert "ix_wf_jobs_status_available" in generated_sql
+    assert "ix_wf_approvals_owner_status_created" in generated_sql
     assert "CREATE TABLE knowledge_bases" in generated_sql
     assert "CREATE TABLE knowledge_documents" in generated_sql
     assert "CREATE TABLE document_chunks" in generated_sql
@@ -166,6 +175,10 @@ def test_alembic_configuration_and_offline_postgres_sql(
         "workflow_nodes",
         "workflow_edges",
         "workflow_executions",
+        "workflow_execution_jobs",
+        "workflow_execution_approvals",
+        "langgraph_checkpoints",
+        "langgraph_checkpoint_writes",
         "workflow_steps",
         "knowledge_bases",
         "knowledge_documents",
@@ -183,6 +196,8 @@ def test_alembic_online_upgrade_and_downgrade_roundtrip(tmp_path: Path) -> None:
     cfg.set_main_option("script_location", str(backend_dir / "alembic"))
     cfg.set_main_option("sqlalchemy.url", f"sqlite+aiosqlite:///{db_file.as_posix()}")
 
+    command.upgrade(cfg, "head")
+    command.downgrade(cfg, "0006_add_rag_and_memory")
     command.upgrade(cfg, "head")
     command.downgrade(cfg, "0005_create_workflows_tables")
     command.upgrade(cfg, "head")
