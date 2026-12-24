@@ -1,106 +1,101 @@
 # AgentFlow — System Architecture
 
-## 1. High-Level Architecture (Sprint 0)
-
-Sprint 0 establishes a clean, decoupled two-service monorepo:
+## 1. High-Level Architecture (Sprint 1)
 
 ```text
 ┌─────────────────────────────┐         HTTP / JSON         ┌─────────────────────────────┐
 │   AgentFlow Frontend        │  ───────────────────────►   │   AgentFlow Backend         │
 │   Next.js (App Router)      │     (planned integration)   │   FastAPI + Pydantic        │
-│   TypeScript + Tailwind     │  ◄───────────────────────   │   Uvicorn                   │
-│   shadcn/ui + Lucide Icons  │                             │   GET /health               │
-└─────────────────────────────┘                             └─────────────────────────────┘
+│   TypeScript + Tailwind     │  ◄───────────────────────   │   PyJWT + Argon2id          │
+│   shadcn/ui + Lucide Icons  │                             │   SQLAlchemy 2.x Async      │
+└─────────────────────────────┘                             └──────────────┬──────────────┘
+                                                                           │ asyncpg
+                                                                           ▼
+                                                            ┌─────────────────────────────┐
+                                                            │         PostgreSQL          │
+                                                            │   Alembic migrations        │
+                                                            │   users table               │
+                                                            └─────────────────────────────┘
 ```
 
-Each service is independently installable, testable, and deployable.
+Each service remains independently installable, testable, and deployable.
 
-## 2. Frontend Responsibilities (`frontend/`)
-
-- **Application Shell:** Provides the persistent sidebar navigation, responsive mobile drawer, and top bar chrome.
-- **Routing & Composition:** Uses Next.js App Router (`src/app/`) with Server Components by default and small, focused Client Components only where browser interactivity is required (e.g., mobile navigation drawer).
-- **UI System:** Built on Tailwind CSS and shadcn/ui primitives under `src/components/ui/` for accessible, consistent, neutral developer-tool styling.
-- **Feature Components:** Organized by area (`components/layout/`, `components/dashboard/`) with shared TypeScript contracts in `src/types/`.
-- **Configuration:** Public runtime values are isolated in `src/lib/config.ts` and sourced from `NEXT_PUBLIC_*` environment variables.
-- **State Discipline:** No fabricated metrics or mocked backend functionality; placeholders communicate Sprint 0 status clearly.
-
-## 3. Backend Responsibilities (`backend/`)
+## 2. Backend Responsibilities (`backend/`)
 
 The FastAPI backend uses an application-factory pattern (`create_app()` in `app/main.py`) with strict separation of concerns:
 
 | Module | Responsibility |
 | --- | --- |
-| `app/main.py` | Instantiates FastAPI, manages startup/shutdown `lifespan`, registers CORS, exception handlers, and routers. |
-| `app/core/config.py` | Typed `Settings` via `pydantic-settings`, loading `AGENTFLOW_*` variables from environment/`.env`. |
-| `app/core/logging.py` | Configures consistent structured console logging driven by `AGENTFLOW_LOG_LEVEL`. |
-| `app/core/errors.py` | Defines `AppError` and global handlers for domain, HTTP, validation, and unexpected errors returning a uniform `{ "error": { "code", "message", "details?" } }` envelope. |
-| `app/schemas/` | Pure Pydantic request/response contracts decoupled from HTTP routing and internal logic. |
-| `app/services/` | Domain and operational logic (e.g., `get_health_status`) testable independently of FastAPI. |
-| `app/api/routes/` | Thin HTTP route handlers that delegate work to services and declare OpenAPI metadata. |
-| `app/api/router.py` | Central router registry (ready to mount `/api/v1/*` domain routers in later sprints). |
-| `tests/` | Isolated Pytest suite using `create_app(settings=...)` and FastAPI `TestClient`. |
+| `app/main.py` | Instantiates FastAPI, wires `DatabaseManager`, manages startup/shutdown `lifespan` (disposes DB pool cleanly), registers CORS, exception handlers, and routers. |
+| `app/core/config.py` | Typed `Settings` (`pydantic-settings`) loading `AGENTFLOW_*` env vars. Validates async DB URL scheme, `SecretStr` JWT key length (>= 32 chars), and allowlisted HS algorithms. |
+| `app/core/security.py` | OWASP-aligned Argon2id password hashing/verification (with dummy hash equalization and rehash check) and PyJWT access token issue/validation. |
+| `app/core/errors.py` | `AppError` (supports HTTP headers such as `WWW-Authenticate: Bearer`) and global JSON handlers. Redacts sensitive fields (e.g., `password`) from 422 validation responses. |
+| `app/db/base.py` | Shared SQLAlchemy `DeclarativeBase` with deterministic constraint naming conventions (`pk_`, `uq_`, `ix_`, `ck_`, `fk_`). |
+| `app/db/session.py` | `DatabaseManager` encapsulating `AsyncEngine` (`pool_pre_ping=True` on PostgreSQL) and `async_sessionmaker[AsyncSession]` with rollback-on-error and clean close. |
+| `app/models/user.py` | `User` ORM model (`id` UUID PK, unique indexed `email`, `hashed_password`, `is_active`, timezone-aware `created_at`/`updated_at`). |
+| `app/schemas/` | Pure Pydantic contracts (`UserResponse`, `RegisterRequest`, `LoginRequest`, `TokenResponse`, `HealthResponse`, `ErrorResponse`). |
+| `app/services/auth.py` | `AuthService` implementing registration (with `IntegrityError` rollback → `409`), credential verification, and token-to-user resolution. |
+| `app/api/deps.py` | Reusable FastAPI dependencies (`DbSession`, `AuthServiceDep`, `CurrentUser`) with `HTTPBearer(auto_error=False)`. |
+| `app/api/routes/auth.py` | Thin routes for `POST /api/v1/auth/register`, `POST /api/v1/auth/login`, and `GET /api/v1/auth/me`. |
+| `alembic/` | Async migration environment (`env.py`) reading `AGENTFLOW_DATABASE_URL` and versioned schema revisions (`0001_create_users_table.py`). |
 
-### Error Handling Strategy
+## 3. Database Architecture
 
-- Domain errors raise `AppError(message, code=..., status_code=...)`.
-- Starlette HTTP errors and Pydantic validation errors are normalized into the same JSON envelope.
-- Unexpected exceptions are logged with full stack trace server-side while returning a sanitized `500` payload to clients so internal details are never leaked.
+- **Engine & Driver:** PostgreSQL accessed asynchronously through SQLAlchemy 2.x and `asyncpg`.
+- **Lifecycle:** A single `DatabaseManager` is attached to `app.state.db` during `create_app()`. On shutdown, `lifespan` awaits `db_manager.dispose()` to close pooled connections cleanly.
+- **Sessions & Transactions:** Every request acquires a scoped `AsyncSession` via `get_db_session`. Unhandled exceptions trigger `await session.rollback()`. Sessions always close via `async with self.session_factory()`.
+- **Conflict Handling:** `register_user` performs an upfront normalized-email check **and** catches database-level `IntegrityError` to stay safe under concurrent registrations, rolling back cleanly and returning `409 Conflict`.
+- **Schema Portability:** Models use SQLAlchemy 2.x `Uuid(as_uuid=True)` and `DateTime(timezone=True)`, producing native PostgreSQL `UUID` and `TIMESTAMP WITH TIME ZONE` columns in Alembic migrations while allowing isolated SQLite test execution when PostgreSQL is unavailable.
 
-## 4. Future Orchestration Architecture (Planned)
+### Initial Schema (`users`)
 
-Future sprints will extend this foundation without collapsing service boundaries:
+| Column | Type (PostgreSQL) | Constraints |
+| --- | --- | --- |
+| `id` | `UUID` | Primary key (`pk_users`) |
+| `email` | `VARCHAR(320)` | Not null, unique index (`ix_users_email`) |
+| `hashed_password` | `VARCHAR(255)` | Not null (Argon2id PHC string) |
+| `is_active` | `BOOLEAN` | Not null, server default `true` |
+| `created_at` | `TIMESTAMPTZ` | Not null, server default `now()` |
+| `updated_at` | `TIMESTAMPTZ` | Not null, server default `now()` |
 
-```text
-                                ┌──────────────────────────────────┐
-                                │        AgentFlow Frontend        │
-                                │  Dashboard · Builder · Traces    │
-                                └────────────────┬─────────────────┘
-                                                 │ REST + SSE/WebSocket
-                                ┌────────────────▼─────────────────┐
-                                │        FastAPI Control Plane     │
-                                │  Auth · Registry · Run Gateway   │
-                                └──────┬──────────────────┬────────┘
-                                       │                  │
-                      Persist / Query  │                  │ Enqueue Jobs
-                                       ▼                  ▼
-                    ┌──────────────────────┐    ┌──────────────────────┐
-                    │  PostgreSQL+pgvector │    │   Redis (Broker /    │
-                    │  Agents, Workflows,  │    │   State / PubSub)    │
-                    │  Runs, Traces, Vecs  │    └──────────┬───────────┘
-                    └──────────────────────┘               │
-                                                           ▼
-                                                ┌──────────────────────┐
-                                                │    Celery Workers    │
-                                                │   LangGraph Engine   │
-                                                │  Tools & Checkpoints │
-                                                └──────────┬───────────┘
-                                                           │
-                                                           ▼
-                                                ┌──────────────────────┐
-                                                │   Ollama (Local LLM) │
-                                                │   & Optional APIs    │
-                                                └──────────────────────┘
-```
+## 4. Authentication Flow
 
-### Key Architectural Decisions for Future Sprints
+### Registration (`POST /api/v1/auth/register`)
+1. `RegisterRequest` validates email syntax, normalizes email (trimmed lowercase), and validates password length (8–128 chars).
+2. `AuthService.register_user` checks for existing email, hashes password with Argon2id (`time_cost=3`, `memory_cost=65536`, `parallelism=4`), inserts the `User`, and commits.
+3. Returns `201 Created` with `UserResponse` (`id`, `email`, `is_active`, `created_at`, `updated_at`). `hashed_password` is excluded at the schema layer.
 
-1. **Control Plane vs. Execution Plane:** FastAPI handles validation, metadata, and job dispatch; Celery workers run potentially slow multi-step LangGraph executions asynchronously.
-2. **State Persistence & Vector Memory:** PostgreSQL stores relational records (agents, workflows, runs, evaluations), while `pgvector` keeps embeddings alongside transactional data to avoid early operational sprawl.
-3. **Local-First Inference:** Ollama provides reproducible, zero-cost local model execution behind an adapter interface so alternative providers can be added later without changing orchestration logic.
-4. **Traceability:** Each workflow run produces a unique run ID and structured step events persisted in PostgreSQL and streamed back via Redis Pub/Sub and SSE/WebSockets.
-5. **Reproducible Environments:** Docker Compose will orchestrate frontend, backend, worker, PostgreSQL/pgvector, Redis, and optional Ollama profiles once those components exist.
+### Login (`POST /api/v1/auth/login`)
+1. `LoginRequest` normalizes email and validates password presence/bounds.
+2. `AuthService.authenticate_user` queries by email. If missing, runs dummy Argon2id verification to reduce timing differences before returning a generic `401`.
+3. Verifies password with Argon2id and checks `user.is_active`. Any failure returns the identical `401` payload (`Invalid email or password`) with `WWW-Authenticate: Bearer`.
+4. If the stored hash needs parameter upgrade, transparently rehashes and commits.
+5. Signs a JWT access token containing `sub`, `jti`, `type="access"`, `iss`, `iat`, and `exp`, and returns `{ access_token, token_type: "bearer", expires_in }`.
 
-## 5. Data Flow
+### Protected Request (`GET /api/v1/auth/me`)
+1. `get_current_user` extracts the `Authorization: Bearer <token>` header.
+2. `decode_access_token` strictly verifies signature, allowed algorithm (`HS256`/`HS384`/`HS512`), expiration, issuer, required claims, and `type == "access"`.
+3. Loads the user by `sub` UUID and ensures the account exists and is active.
+4. Returns `UserResponse` or `401 Unauthorized` with `WWW-Authenticate: Bearer`.
 
-### Current (Sprint 0)
-1. Client sends `GET /health` to the FastAPI backend.
-2. `read_health` retrieves `Settings` from `app.state.settings`.
-3. `services.health.get_health_status(settings)` builds a `HealthResponse` with status `"ok"`, service metadata, active environment, and UTC ISO-8601 timestamp.
-4. FastAPI validates and serializes the response as JSON.
+### Future Refresh-Token Extension
+The JWT payload already includes a unique `jti` (token ID) and an explicit `type` claim (`"access"`). Adding refresh-token rotation in a later sprint only requires:
+- A `refresh_tokens` table storing hashed tokens and `jti` / rotation family state.
+- Issuing `type="refresh"` tokens (already rejected by access-token routes).
+- Adding `/api/v1/auth/refresh` and `/api/v1/auth/logout` endpoints without rewriting `CurrentUser` or `AuthService` core interfaces.
 
-### Target (Multi-Agent Execution)
-1. User triggers a workflow run from the Next.js UI.
-2. FastAPI validates input, creates a `pending` run record in PostgreSQL, and dispatches a job to Redis/Celery.
-3. A Celery worker hydrates the LangGraph definition, retrieves memory context via `pgvector`, invokes models via Ollama, executes approved tools, and records step traces.
-4. Incremental progress events publish over Redis and stream to the frontend dashboard in real time.
-5. Upon completion or failure, final outputs, metrics, and evaluation hooks are persisted for inspection and regression testing.
+## 5. Security Boundaries
+
+- **Passwords:** Never stored in plaintext, never returned in responses, omitted from `User.__repr__`, and redacted (`[REDACTED]`) from Pydantic 422 validation responses.
+- **Secrets:** `AGENTFLOW_JWT_SECRET_KEY` is typed as `SecretStr` and validated to be at least 32 characters; no hardcoded fallback exists.
+- **Tokens:** Explicit algorithm allowlist prevents `alg: none` and algorithm confusion attacks; `exp`, `iat`, `iss`, `jti`, `sub`, and `type` are strictly required and validated.
+- **Error Envelope:** All exceptions return `{ "error": { "code", "message", "details?" } }`; unexpected exceptions are logged server-side and return a sanitized `500`.
+- **Logging:** Passwords, password hashes, bearer headers, and JWT values are never logged.
+
+## 6. Future Orchestration Architecture (Planned)
+
+Subsequent sprints will layer `pgvector` embeddings, agent/workflow registries, LangGraph execution on Redis/Celery workers, Ollama local LLM inference, real-time trace streaming, and evaluation suites onto this foundation.
+
+## 7. Frontend Responsibilities (`frontend/`)
+
+Unchanged from Sprint 0: modular Next.js App Router shell, neutral Tailwind + shadcn/ui components, and honest overview placeholders ready for API integration in subsequent sprints.

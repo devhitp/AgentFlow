@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from datetime import datetime
 
+import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.main import create_app
+from tests.conftest import TEST_JWT_SECRET
 
 
 def test_health_endpoint_returns_ok_payload(client: TestClient) -> None:
@@ -31,6 +34,8 @@ def test_health_endpoint_reflects_custom_settings() -> None:
         app_version="0.2.0",
         environment="staging",
         log_level="ERROR",
+        database_url="postgresql+asyncpg://user:pass@localhost:5432/agentflow",
+        jwt_secret_key=TEST_JWT_SECRET,
     )
     app = create_app(settings=custom_settings)
 
@@ -97,11 +102,34 @@ def test_unhandled_exception_does_not_leak_internal_details(test_settings: Setti
 
 
 def test_settings_parse_cors_origins_formats() -> None:
-    csv_settings = Settings(cors_origins="http://localhost:3000, https://example.com")
+    base = {
+        "environment": "test",
+        "database_url": "sqlite+aiosqlite:///:memory:",
+        "jwt_secret_key": TEST_JWT_SECRET,
+    }
+    csv_settings = Settings(cors_origins="http://localhost:3000, https://example.com", **base)
     assert csv_settings.cors_origins == ["http://localhost:3000", "https://example.com"]
 
-    json_settings = Settings(cors_origins='["http://localhost:3000"]')
+    json_settings = Settings(cors_origins='["http://localhost:3000"]', **base)
     assert json_settings.cors_origins == ["http://localhost:3000"]
 
-    empty_settings = Settings(cors_origins="")
+    empty_settings = Settings(cors_origins="", **base)
     assert empty_settings.cors_origins == []
+
+
+def test_settings_reject_short_jwt_secret() -> None:
+    with pytest.raises(ValidationError, match="at least 32 characters"):
+        Settings(
+            environment="test",
+            database_url="sqlite+aiosqlite:///:memory:",
+            jwt_secret_key="too-short",
+        )
+
+
+def test_settings_reject_non_postgres_url_outside_test() -> None:
+    with pytest.raises(ValidationError, match="postgresql\\+asyncpg://"):
+        Settings(
+            environment="development",
+            database_url="sqlite+aiosqlite:///:memory:",
+            jwt_secret_key=TEST_JWT_SECRET,
+        )

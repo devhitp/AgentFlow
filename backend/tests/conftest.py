@@ -1,17 +1,30 @@
-"""Shared pytest fixtures for backend API tests."""
+"""Shared pytest fixtures for isolated backend database and API tests."""
 
 from __future__ import annotations
 
-import pytest
-from fastapi.testclient import TestClient
+import os
+from collections.abc import AsyncIterator
+from pathlib import Path
 
-from app.core.config import Settings
-from app.main import create_app
+# Provide safe test-only defaults before app.main is imported at collection time.
+TEST_JWT_SECRET = "test-only-jwt-secret-key-minimum-32-chars!"
+os.environ.setdefault("AGENTFLOW_ENVIRONMENT", "test")
+os.environ.setdefault("AGENTFLOW_DATABASE_URL", "sqlite+aiosqlite:///:memory:")
+os.environ.setdefault("AGENTFLOW_JWT_SECRET_KEY", TEST_JWT_SECRET)
+
+import pytest  # noqa: E402
+from fastapi import FastAPI  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+from httpx2 import ASGITransport, AsyncClient  # noqa: E402
+
+from app.core.config import Settings  # noqa: E402
+from app.db.session import DatabaseManager  # noqa: E402
+from app.main import create_app  # noqa: E402
+from app.models import Base  # noqa: E402
 
 
-@pytest.fixture
-def test_settings() -> Settings:
-    """Provide isolated application settings for test execution."""
+def build_test_settings(database_url: str) -> Settings:
+    """Build isolated Settings for test execution."""
     return Settings(
         app_name="AgentFlow API",
         app_version="0.1.0",
@@ -19,12 +32,67 @@ def test_settings() -> Settings:
         debug=False,
         log_level="WARNING",
         cors_origins=["http://localhost:3000"],
+        database_url=database_url,
+        jwt_secret_key=TEST_JWT_SECRET,
+        jwt_algorithm="HS256",
+        access_token_expire_minutes=30,
     )
 
 
 @pytest.fixture
-def client(test_settings: Settings) -> TestClient:
-    """Create a FastAPI test client wired to isolated test settings."""
-    app = create_app(settings=test_settings)
-    with TestClient(app) as test_client:
+def test_database_url(tmp_path: Path) -> str:
+    """Use AGENTFLOW_TEST_DATABASE_URL if provided (e.g., PostgreSQL), else isolated SQLite."""
+    configured = os.environ.get("AGENTFLOW_TEST_DATABASE_URL")
+    if configured:
+        return configured
+    db_file = tmp_path / "test_agentflow.db"
+    return f"sqlite+aiosqlite:///{db_file.as_posix()}"
+
+
+@pytest.fixture
+def test_settings(test_database_url: str) -> Settings:
+    """Provide isolated application settings for test execution."""
+    return build_test_settings(test_database_url)
+
+
+@pytest.fixture
+async def db_manager(test_settings: Settings) -> AsyncIterator[DatabaseManager]:
+    """Create a fresh schema for each test and tear it down afterwards."""
+    manager = DatabaseManager(test_settings)
+    async with manager.engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+        await conn.run_sync(Base.metadata.create_all)
+    try:
+        yield manager
+    finally:
+        async with manager.engine.begin() as conn:
+            await conn.run_sync(Base.metadata.drop_all)
+        await manager.dispose()
+
+
+@pytest.fixture
+def app_instance(test_settings: Settings) -> FastAPI:
+    """Create a FastAPI app instance wired to isolated test settings."""
+    return create_app(settings=test_settings)
+
+
+@pytest.fixture
+def client(app_instance: FastAPI) -> TestClient:
+    """Create a synchronous FastAPI test client for non-DB routes."""
+    with TestClient(app_instance) as test_client:
         yield test_client
+
+
+@pytest.fixture
+async def async_client(
+    test_settings: Settings,
+    db_manager: DatabaseManager,
+) -> AsyncIterator[AsyncClient]:
+    """Create an async HTTP client backed by an initialized isolated test database."""
+    app = create_app(settings=test_settings)
+    await app.state.db.dispose()
+    app.state.db = db_manager
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as http_client:
+        yield http_client

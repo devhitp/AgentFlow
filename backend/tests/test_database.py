@@ -1,0 +1,118 @@
+"""Tests for database session management, User model constraints, and Alembic configuration."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from uuid import UUID
+
+import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from alembic import command
+from app.core.security import hash_password
+from app.db.session import DatabaseManager
+from app.models import Base, User
+
+
+async def test_session_management_commits_and_rolls_back(db_manager: DatabaseManager) -> None:
+    # Roll back uncommitted row on error
+    with pytest.raises(RuntimeError, match="simulated failure"):
+        async for session in db_manager.session():
+            session.add(
+                User(
+                    email="rollback@example.com",
+                    hashed_password=hash_password("ValidPass123!"),
+                )
+            )
+            raise RuntimeError("simulated failure")
+
+    # Verify the rolled-back user was not persisted
+    async for session in db_manager.session():
+        result = await session.execute(select(User).where(User.email == "rollback@example.com"))
+        assert result.scalar_one_or_none() is None
+
+
+async def test_user_creation_persists_uuid_and_timestamps(db_manager: DatabaseManager) -> None:
+    async for session in db_manager.session():
+        user = User(
+            email="engineer@example.com",
+            hashed_password=hash_password("StrongPass123!"),
+        )
+        session.add(user)
+        await session.commit()
+        await session.refresh(user)
+
+        assert isinstance(user.id, UUID)
+        assert user.email == "engineer@example.com"
+        assert user.is_active is True
+        assert user.created_at is not None
+        assert user.updated_at is not None
+        assert user.hashed_password != "StrongPass123!"
+        assert user.hashed_password.startswith("$argon2id$")
+        # __repr__ must never expose password hashes
+        assert "hashed_password" not in repr(user)
+        assert user.hashed_password not in repr(user)
+
+
+async def test_duplicate_email_raises_integrity_error(db_manager: DatabaseManager) -> None:
+    async for session in db_manager.session():
+        session.add(
+            User(
+                email="dup@example.com",
+                hashed_password=hash_password("StrongPass123!"),
+            )
+        )
+        await session.commit()
+
+    with pytest.raises(IntegrityError):
+        async for session in db_manager.session():
+            session.add(
+                User(
+                    email="dup@example.com",
+                    hashed_password=hash_password("AnotherPass123!"),
+                )
+            )
+            await session.commit()
+
+
+def test_alembic_configuration_and_offline_postgres_sql(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    backend_dir = Path(__file__).resolve().parent.parent
+    alembic_ini = backend_dir / "alembic.ini"
+    assert alembic_ini.is_file()
+
+    cfg = Config(str(alembic_ini))
+    cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", "postgresql+asyncpg://user:pass@localhost:5432/agentflow")
+
+    script = ScriptDirectory.from_config(cfg)
+    revisions = list(script.walk_revisions())
+    assert len(revisions) == 1
+    assert revisions[0].revision == "0001_create_users_table"
+
+    command.upgrade(cfg, "head", sql=True)
+    generated_sql = capsys.readouterr().out
+    assert "CREATE TABLE users" in generated_sql
+    assert "UUID NOT NULL" in generated_sql
+    assert "CREATE UNIQUE INDEX ix_users_email ON users (email)" in generated_sql
+    assert "TIMESTAMP WITH TIME ZONE" in generated_sql
+
+    assert "users" in Base.metadata.tables
+
+
+def test_alembic_online_upgrade_and_downgrade_roundtrip(tmp_path: Path) -> None:
+    backend_dir = Path(__file__).resolve().parent.parent
+    db_file = tmp_path / "migration_roundtrip.db"
+
+    cfg = Config(str(backend_dir / "alembic.ini"))
+    cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", f"sqlite+aiosqlite:///{db_file.as_posix()}")
+
+    command.upgrade(cfg, "head")
+    command.downgrade(cfg, "base")
+    command.upgrade(cfg, "head")
+    assert db_file.is_file()

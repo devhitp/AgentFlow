@@ -4,51 +4,117 @@
 
 - **Node.js** `20+` (LTS recommended) and **npm** `10+`
 - **Python** `3.11+`
+- **PostgreSQL** `15+` (local native install on Windows supported without Docker)
 - **Git** `2.40+`
 
-*(Future sprints will add optional prerequisites such as Docker and Ollama.)*
+## 2. Installing & Configuring PostgreSQL Locally on Windows (Without Docker)
 
-## 2. Environment Setup
+1. Download the official Windows installer from [postgresql.org/download/windows](https://www.postgresql.org/download/windows/) (EnterpriseDB installer, PostgreSQL 15/16/17).
+2. During installation:
+   - Keep the default port `5432` (or note your chosen port).
+   - Set a strong password for the `postgres` superuser.
+   - Install `psql` Command Line Tools (enabled by default).
+3. Add PostgreSQL `bin` directory to your `PATH` if not already present (for example `C:\Program Files\PostgreSQL\17\bin`), then open a new PowerShell terminal and verify:
+   ```powershell
+   psql --version
+   Get-Service -Name "postgresql*"
+   ```
+4. Connect as `postgres` and create the local application role, development database, and optional test database:
+   ```powershell
+   psql -U postgres -h 127.0.0.1
+   ```
+   ```sql
+   CREATE ROLE agentflow_user WITH LOGIN PASSWORD 'choose-a-strong-local-password';
+   CREATE DATABASE agentflow OWNER agentflow_user;
+   CREATE DATABASE agentflow_test OWNER agentflow_user;
+   \q
+   ```
+5. Verify connectivity with the new role:
+   ```powershell
+   psql -U agentflow_user -h 127.0.0.1 -d agentflow -c "SELECT version();"
+   ```
+
+## 3. Environment Setup
 
 Copy `.env.example` at the repository root to `.env`:
 
-```bash
-# macOS / Linux
-cp .env.example .env
-
+```powershell
 # Windows PowerShell
 Copy-Item .env.example .env
+
+# macOS / Linux
+cp .env.example .env
 ```
 
-All backend variables use the `AGENTFLOW_` prefix and are validated by `backend/app/core/config.py`. All browser-exposed frontend variables use the `NEXT_PUBLIC_` prefix.
+Update `.env` with your local values:
+- `AGENTFLOW_DATABASE_URL`: `postgresql+asyncpg://agentflow_user:<password>@127.0.0.1:5432/agentflow`
+- `AGENTFLOW_JWT_SECRET_KEY`: generate with:
+  ```bash
+  python -c "import secrets; print(secrets.token_urlsafe(48))"
+  ```
 
-Never commit `.env` files, API keys, tokens, or credentials.
+All backend variables use the `AGENTFLOW_` prefix and are validated by `backend/app/core/config.py`. Never commit `.env` files, credentials, or tokens.
 
-## 3. Local Development
+## 4. Local Development
 
 ### Backend (`backend/`)
 
-```bash
+```powershell
 cd backend
 python -m venv .venv
-
-# Activate virtual environment:
-# macOS / Linux:
-source .venv/bin/activate
-# Windows PowerShell:
 .\.venv\Scripts\Activate.ps1
 
-# Install package and dev tools (editable):
 pip install -e ".[dev]"
 
-# Start API server with hot reload:
+# Apply database migrations
+alembic upgrade head
+
+# Start API server with hot reload
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Useful endpoints:
-- Health check: `http://127.0.0.1:8000/health`
-- OpenAPI docs: `http://127.0.0.1:8000/docs`
-- ReDoc: `http://127.0.0.1:8000/redoc`
+### Alembic Migration Commands
+
+Run from `backend/`:
+
+```bash
+# Apply all pending migrations
+alembic upgrade head
+
+# Roll back one migration
+alembic downgrade -1
+
+# Inspect current revision and history
+alembic current
+alembic history
+
+# Preview PostgreSQL SQL without connecting to a live DB
+alembic upgrade head --sql
+
+# Autogenerate a new revision after changing models
+alembic revision --autogenerate -m "describe change"
+```
+
+### Trying the Authentication Endpoints
+
+```powershell
+# 1. Health check
+curl.exe http://127.0.0.1:8000/health
+
+# 2. Register a user
+curl.exe -X POST http://127.0.0.1:8000/api/v1/auth/register `
+  -H "Content-Type: application/json" `
+  -d '{"email":"dev@example.com","password":"StrongPassword123!"}'
+
+# 3. Log in and retrieve JWT access token
+curl.exe -X POST http://127.0.0.1:8000/api/v1/auth/login `
+  -H "Content-Type: application/json" `
+  -d '{"email":"dev@example.com","password":"StrongPassword123!"}'
+
+# 4. Call the protected /me endpoint
+curl.exe http://127.0.0.1:8000/api/v1/auth/me `
+  -H "Authorization: Bearer <access_token>"
+```
 
 ### Frontend (`frontend/`)
 
@@ -60,20 +126,28 @@ npm run dev
 
 Application URL: `http://localhost:3000`
 
-## 4. Testing & Quality Checks
+## 5. Testing & Quality Checks
 
-Run these commands before committing changes:
+### Test Database Configuration
 
-### Backend
+- By default, `pytest` creates a temporary, isolated SQLite (`aiosqlite`) database per test and deletes it afterwards, so tests never touch development or production data.
+- To run the exact same test suite against a live PostgreSQL test database, set `AGENTFLOW_TEST_DATABASE_URL`:
+  ```powershell
+  $env:AGENTFLOW_TEST_DATABASE_URL="postgresql+asyncpg://agentflow_user:<password>@127.0.0.1:5432/agentflow_test"
+  pytest
+  ```
+  (Never point `AGENTFLOW_TEST_DATABASE_URL` at your development or production database — the test fixture drops and recreates tables for isolation.)
+
+### Backend Checks
 
 ```bash
 cd backend
-pytest
+pytest -v
 ruff check .
 ruff format --check .
 ```
 
-### Frontend
+### Frontend Checks
 
 ```bash
 cd frontend
@@ -82,28 +156,16 @@ npm run typecheck
 npm run build
 ```
 
-## 5. Coding Standards
+## 6. Coding Standards
 
-### General
-- Keep changes focused and minimal; avoid speculative abstractions.
-- Never hardcode secrets or silently swallow errors.
-- Keep `frontend/` and `backend/` independently runnable and maintainable.
-- Update docs alongside meaningful structural or contract changes.
+- Use full type annotations across functions, methods, SQLAlchemy models, and Pydantic schemas.
+- Keep route handlers thin: validate via Pydantic, inject `AuthService` / `CurrentUser` / `DbSession` from `app/api/deps.py`, and delegate business logic to `app/services/`.
+- Raise `AppError` for expected domain/auth errors to preserve the uniform `{ "error": { "code", "message", "details?" } }` envelope.
+- Never log passwords, hashes, JWTs, or secret configuration values.
+- Use `create_app(settings=...)` in tests for complete isolation.
+- Follow `ruff` rules in `backend/pyproject.toml` and `eslint`/`tsc --noEmit` in `frontend/`.
 
-### Python / Backend
-- Use full type annotations across functions, methods, and Pydantic models.
-- Follow `ruff` rules configured in `backend/pyproject.toml` (line length 100, modern Python syntax).
-- Keep route handlers thin: validate inputs via Pydantic schemas, delegate logic to `app/services/`, and raise `AppError` for expected domain failures.
-- Use `create_app(settings=...)` in tests for complete isolation from global state or local `.env` files.
-
-### TypeScript / Frontend
-- Keep TypeScript `strict` mode enabled; avoid `any`.
-- Prefer React Server Components by default; add `"use client"` only for interactive boundaries.
-- Reuse shadcn/ui primitives in `src/components/ui/` and compose feature components under `src/components/layout/` and `src/components/dashboard/`.
-- Keep styling minimal and consistent using Tailwind theme tokens and neutral palette variables.
-- Never display fabricated metrics or broken interactive controls.
-
-## 6. Git Conventions
+## 7. Git Conventions
 
 Use concise [Conventional Commits](https://www.conventionalcommits.org/):
 - `feat:` new user-facing capability

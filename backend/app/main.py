@@ -13,6 +13,7 @@ from app.api.router import api_router
 from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
+from app.db.session import DatabaseManager
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +22,7 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Handle application startup and shutdown lifecycle events."""
     settings: Settings = app.state.settings
+    db_manager: DatabaseManager = app.state.db
     logger.info(
         "Starting %s v%s (environment=%s, debug=%s)",
         settings.app_name,
@@ -28,8 +30,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         settings.environment,
         settings.debug,
     )
-    yield
-    logger.info("Shutting down %s", settings.app_name)
+    try:
+        yield
+    finally:
+        await db_manager.dispose()
+        logger.info("Shutting down %s", settings.app_name)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -44,6 +49,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.settings = resolved_settings
+    app.state.db = DatabaseManager(resolved_settings)
 
     if resolved_settings.cors_origins:
         app.add_middleware(

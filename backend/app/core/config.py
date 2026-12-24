@@ -6,11 +6,16 @@ import json
 from functools import lru_cache
 from typing import Annotated, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 Environment = Literal["development", "staging", "production", "test"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+JwtAlgorithm = Literal["HS256", "HS384", "HS512"]
+
+MIN_JWT_SECRET_LENGTH = 32
+_ALLOWED_POSTGRES_SCHEMES = ("postgresql+asyncpg://",)
+_ALLOWED_TEST_SCHEMES = ("postgresql+asyncpg://", "sqlite+aiosqlite://")
 
 
 class Settings(BaseSettings):
@@ -34,6 +39,22 @@ class Settings(BaseSettings):
     cors_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
     )
+
+    # Database
+    database_url: str = Field(
+        description="Async SQLAlchemy database URL (postgresql+asyncpg://...)."
+    )
+    database_echo: bool = False
+    database_pool_size: int = Field(default=5, ge=1, le=100)
+    database_max_overflow: int = Field(default=10, ge=0, le=100)
+
+    # Authentication (JWT)
+    jwt_secret_key: SecretStr = Field(
+        description="Secret key used to sign and verify JWT access tokens."
+    )
+    jwt_algorithm: JwtAlgorithm = "HS256"
+    access_token_expire_minutes: int = Field(default=30, ge=1, le=1440)
+    jwt_issuer: str = "agentflow-api"
 
     @field_validator("cors_origins", mode="before")
     @classmethod
@@ -66,6 +87,33 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return value.strip().upper()
         return value
+
+    @field_validator("jwt_algorithm", mode="before")
+    @classmethod
+    def normalize_jwt_algorithm(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().upper()
+        return value
+
+    @field_validator("jwt_secret_key")
+    @classmethod
+    def validate_jwt_secret_key(cls, value: SecretStr) -> SecretStr:
+        secret = value.get_secret_value()
+        if len(secret.strip()) < MIN_JWT_SECRET_LENGTH:
+            raise ValueError(
+                f"AGENTFLOW_JWT_SECRET_KEY must be at least {MIN_JWT_SECRET_LENGTH} characters long"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def validate_database_url(self) -> Settings:
+        url = self.database_url.strip()
+        allowed = _ALLOWED_TEST_SCHEMES if self.environment == "test" else _ALLOWED_POSTGRES_SCHEMES
+        if not url.startswith(allowed):
+            schemes = ", ".join(allowed)
+            raise ValueError(f"AGENTFLOW_DATABASE_URL must start with one of: {schemes}")
+        self.database_url = url
+        return self
 
 
 @lru_cache(maxsize=1)
