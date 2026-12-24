@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import {
   Activity,
   Bot,
@@ -36,6 +37,8 @@ interface SidebarNavProps {
 }
 
 export function SidebarNav({ onNavigate }: SidebarNavProps) {
+  const pathname = usePathname();
+
   return (
     <div className="flex h-full flex-col">
       <div className="flex h-14 items-center gap-2.5 border-b border-border px-4">
@@ -50,10 +53,7 @@ export function SidebarNav({ onNavigate }: SidebarNavProps) {
         </div>
       </div>
 
-      <nav
-        className="flex-1 overflow-y-auto px-3 py-4"
-        aria-label="Primary navigation"
-      >
+      <nav className="flex-1 overflow-y-auto px-3 py-4" aria-label="Primary navigation">
         <div className="space-y-6">
           {NAVIGATION_SECTIONS.map((section) => (
             <div key={section.id} className="space-y-1">
@@ -63,21 +63,32 @@ export function SidebarNav({ onNavigate }: SidebarNavProps) {
               <ul className="space-y-0.5">
                 {section.items.map((item) => {
                   const Icon = NAV_ICONS[item.icon];
-                  const isActive = item.status === "active";
+                  const isAvailable = item.status === "active";
+                  const isCurrent =
+                    item.href === "/"
+                      ? pathname === "/"
+                      : pathname === item.href || pathname.startsWith(`${item.href}/`);
 
-                  if (isActive) {
+                  if (isAvailable) {
                     return (
                       <li key={item.id}>
                         <Link
                           href={item.href}
                           onClick={onNavigate}
-                          aria-current="page"
+                          aria-current={isCurrent ? "page" : undefined}
                           className={cn(
-                            "flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm font-medium transition-colors",
-                            "bg-accent text-accent-foreground"
+                            "flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm transition-colors",
+                            isCurrent
+                              ? "bg-accent font-medium text-accent-foreground"
+                              : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
                           )}
                         >
-                          <Icon className="h-4 w-4 shrink-0 text-foreground" />
+                          <Icon
+                            className={cn(
+                              "h-4 w-4 shrink-0",
+                              isCurrent ? "text-foreground" : "text-muted-foreground"
+                            )}
+                          />
                           <span className="truncate">{item.label}</span>
                         </Link>
                       </li>
@@ -121,7 +132,7 @@ export function SidebarNav({ onNavigate }: SidebarNavProps) {
             </p>
           </div>
           <Badge variant="neutral" className="text-[11px]">
-            Foundation
+            Registry
           </Badge>
         </div>
       </div>

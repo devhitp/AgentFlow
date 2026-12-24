@@ -1,101 +1,88 @@
 # AgentFlow — System Architecture
 
-## 1. High-Level Architecture (Sprint 1)
+## 1. High-Level Architecture (Sprint 2)
 
 ```text
-┌─────────────────────────────┐         HTTP / JSON         ┌─────────────────────────────┐
-│   AgentFlow Frontend        │  ───────────────────────►   │   AgentFlow Backend         │
-│   Next.js (App Router)      │     (planned integration)   │   FastAPI + Pydantic        │
-│   TypeScript + Tailwind     │  ◄───────────────────────   │   PyJWT + Argon2id          │
-│   shadcn/ui + Lucide Icons  │                             │   SQLAlchemy 2.x Async      │
-└─────────────────────────────┘                             └──────────────┬──────────────┘
-                                                                           │ asyncpg
-                                                                           ▼
-                                                            ┌─────────────────────────────┐
-                                                            │         PostgreSQL          │
-                                                            │   Alembic migrations        │
-                                                            │   users table               │
-                                                            └─────────────────────────────┘
+┌────────────────────────────────┐        Same-origin JSON        ┌────────────────────────────────┐
+│   Browser (React Client UI)    │   ──────────────────────────►  │  Next.js App Router (BFF)      │
+│   /login, /agents, /agents/*   │   ◄──────────────────────────  │  /api/auth/*, /api/agents/*    │
+│   No JWT in localStorage       │     HttpOnly Session Cookie    │  Reads/writes cookie server-   │
+└────────────────────────────────┘                                │  side; proxies Bearer token    │
+                                                                  └───────────────┬────────────────┘
+                                                                                  │ HTTP + Bearer JWT
+                                                                                  ▼
+                                                                  ┌────────────────────────────────┐
+                                                                  │  FastAPI Backend               │
+                                                                  │  /health                       │
+                                                                  │  /api/v1/auth/*                │
+                                                                  │  /api/v1/agents/*              │
+                                                                  │  Owner-scoped AgentService     │
+                                                                  └───────────────┬────────────────┘
+                                                                                  │ asyncpg
+                                                                                  ▼
+                                                                  ┌────────────────────────────────┐
+                                                                  │  PostgreSQL                    │
+                                                                  │  users (0001) ◄── agents (0002)│
+                                                                  └────────────────────────────────┘
 ```
 
-Each service remains independently installable, testable, and deployable.
+## 2. Database Schema & Migrations
 
-## 2. Backend Responsibilities (`backend/`)
+Migrations live under `backend/alembic/versions/`:
+- `0001_create_users_table.py`: Creates `users` (preserved unchanged from Sprint 1).
+- `0002_create_agents_table.py`: Creates `agents` with FK `owner_id -> users.id ON DELETE CASCADE`.
 
-The FastAPI backend uses an application-factory pattern (`create_app()` in `app/main.py`) with strict separation of concerns:
-
-| Module | Responsibility |
-| --- | --- |
-| `app/main.py` | Instantiates FastAPI, wires `DatabaseManager`, manages startup/shutdown `lifespan` (disposes DB pool cleanly), registers CORS, exception handlers, and routers. |
-| `app/core/config.py` | Typed `Settings` (`pydantic-settings`) loading `AGENTFLOW_*` env vars. Validates async DB URL scheme, `SecretStr` JWT key length (>= 32 chars), and allowlisted HS algorithms. |
-| `app/core/security.py` | OWASP-aligned Argon2id password hashing/verification (with dummy hash equalization and rehash check) and PyJWT access token issue/validation. |
-| `app/core/errors.py` | `AppError` (supports HTTP headers such as `WWW-Authenticate: Bearer`) and global JSON handlers. Redacts sensitive fields (e.g., `password`) from 422 validation responses. |
-| `app/db/base.py` | Shared SQLAlchemy `DeclarativeBase` with deterministic constraint naming conventions (`pk_`, `uq_`, `ix_`, `ck_`, `fk_`). |
-| `app/db/session.py` | `DatabaseManager` encapsulating `AsyncEngine` (`pool_pre_ping=True` on PostgreSQL) and `async_sessionmaker[AsyncSession]` with rollback-on-error and clean close. |
-| `app/models/user.py` | `User` ORM model (`id` UUID PK, unique indexed `email`, `hashed_password`, `is_active`, timezone-aware `created_at`/`updated_at`). |
-| `app/schemas/` | Pure Pydantic contracts (`UserResponse`, `RegisterRequest`, `LoginRequest`, `TokenResponse`, `HealthResponse`, `ErrorResponse`). |
-| `app/services/auth.py` | `AuthService` implementing registration (with `IntegrityError` rollback → `409`), credential verification, and token-to-user resolution. |
-| `app/api/deps.py` | Reusable FastAPI dependencies (`DbSession`, `AuthServiceDep`, `CurrentUser`) with `HTTPBearer(auto_error=False)`. |
-| `app/api/routes/auth.py` | Thin routes for `POST /api/v1/auth/register`, `POST /api/v1/auth/login`, and `GET /api/v1/auth/me`. |
-| `alembic/` | Async migration environment (`env.py`) reading `AGENTFLOW_DATABASE_URL` and versioned schema revisions (`0001_create_users_table.py`). |
-
-## 3. Database Architecture
-
-- **Engine & Driver:** PostgreSQL accessed asynchronously through SQLAlchemy 2.x and `asyncpg`.
-- **Lifecycle:** A single `DatabaseManager` is attached to `app.state.db` during `create_app()`. On shutdown, `lifespan` awaits `db_manager.dispose()` to close pooled connections cleanly.
-- **Sessions & Transactions:** Every request acquires a scoped `AsyncSession` via `get_db_session`. Unhandled exceptions trigger `await session.rollback()`. Sessions always close via `async with self.session_factory()`.
-- **Conflict Handling:** `register_user` performs an upfront normalized-email check **and** catches database-level `IntegrityError` to stay safe under concurrent registrations, rolling back cleanly and returning `409 Conflict`.
-- **Schema Portability:** Models use SQLAlchemy 2.x `Uuid(as_uuid=True)` and `DateTime(timezone=True)`, producing native PostgreSQL `UUID` and `TIMESTAMP WITH TIME ZONE` columns in Alembic migrations while allowing isolated SQLite test execution when PostgreSQL is unavailable.
-
-### Initial Schema (`users`)
+### `agents` Table
 
 | Column | Type (PostgreSQL) | Constraints |
 | --- | --- | --- |
-| `id` | `UUID` | Primary key (`pk_users`) |
-| `email` | `VARCHAR(320)` | Not null, unique index (`ix_users_email`) |
-| `hashed_password` | `VARCHAR(255)` | Not null (Argon2id PHC string) |
+| `id` | `UUID` | Primary key (`pk_agents`) |
+| `owner_id` | `UUID` | Not null, FK `users.id` (`fk_agents_owner_id_users`, `ON DELETE CASCADE`), indexed (`ix_agents_owner_id`) |
+| `name` | `VARCHAR(120)` | Not null, `length(trim(name)) > 0` |
+| `description` | `TEXT` | Nullable |
+| `system_prompt` | `TEXT` | Not null, `length(trim(system_prompt)) > 0` |
+| `provider` | `VARCHAR(32)` | Not null, `provider IN ('ollama')` |
+| `model_name` | `VARCHAR(120)` | Not null, `length(trim(model_name)) > 0` |
+| `temperature` | `DOUBLE PRECISION` | Not null, `0.0 <= temperature <= 2.0` |
+| `max_tokens` | `INTEGER` | Not null, `1 <= max_tokens <= 32768` |
 | `is_active` | `BOOLEAN` | Not null, server default `true` |
 | `created_at` | `TIMESTAMPTZ` | Not null, server default `now()` |
 | `updated_at` | `TIMESTAMPTZ` | Not null, server default `now()` |
 
-## 4. Authentication Flow
+## 3. Ownership & Authorization Model
 
-### Registration (`POST /api/v1/auth/register`)
-1. `RegisterRequest` validates email syntax, normalizes email (trimmed lowercase), and validates password length (8–128 chars).
-2. `AuthService.register_user` checks for existing email, hashes password with Argon2id (`time_cost=3`, `memory_cost=65536`, `parallelism=4`), inserts the `User`, and commits.
-3. Returns `201 Created` with `UserResponse` (`id`, `email`, `is_active`, `created_at`, `updated_at`). `hashed_password` is excluded at the schema layer.
+Every agent operation passes through:
+1. `CurrentUser` dependency (validates JWT signature, algorithm allowlist, `exp`, `iat`, `iss`, `jti`, `sub`, `type == "access"`, and active user lookup).
+2. `AgentService` method requiring `owner_id: UUID` explicitly.
+3. SQL query filtering `Agent.id == agent_id AND Agent.owner_id == owner_id`.
+4. Missing **or** unowned records return the exact same `404` envelope (`{"error":{"code":"agent_not_found","message":"Agent not found"}}`) to prevent ID enumeration.
 
-### Login (`POST /api/v1/auth/login`)
-1. `LoginRequest` normalizes email and validates password presence/bounds.
-2. `AuthService.authenticate_user` queries by email. If missing, runs dummy Argon2id verification to reduce timing differences before returning a generic `401`.
-3. Verifies password with Argon2id and checks `user.is_active`. Any failure returns the identical `401` payload (`Invalid email or password`) with `WWW-Authenticate: Bearer`.
-4. If the stored hash needs parameter upgrade, transparently rehashes and commits.
-5. Signs a JWT access token containing `sub`, `jti`, `type="access"`, `iss`, `iat`, and `exp`, and returns `{ access_token, token_type: "bearer", expires_in }`.
+## 4. Provider Registry (`backend/app/core/providers.py`)
 
-### Protected Request (`GET /api/v1/auth/me`)
-1. `get_current_user` extracts the `Authorization: Bearer <token>` header.
-2. `decode_access_token` strictly verifies signature, allowed algorithm (`HS256`/`HS384`/`HS512`), expiration, issuer, required claims, and `type == "access"`.
-3. Loads the user by `sub` UUID and ensures the account exists and is active.
-4. Returns `UserResponse` or `401 Unauthorized` with `WWW-Authenticate: Bearer`.
+- Initially supports `"ollama"` (`llama3.2`, `qwen2.5-coder`, `mistral`, `deepseek-r1` suggestions).
+- No LLM calls are executed in Sprint 2, and Ollama does not need to be running.
+- API keys are rejected (`extra="forbid"`) and never stored on agent records.
+- Future providers can be added to `SUPPORTED_PROVIDERS` and corresponding runtime adapters without altering CRUD routing.
 
-### Future Refresh-Token Extension
-The JWT payload already includes a unique `jti` (token ID) and an explicit `type` claim (`"access"`). Adding refresh-token rotation in a later sprint only requires:
-- A `refresh_tokens` table storing hashed tokens and `jti` / rotation family state.
-- Issuing `type="refresh"` tokens (already rejected by access-token routes).
-- Adding `/api/v1/auth/refresh` and `/api/v1/auth/logout` endpoints without rewriting `CurrentUser` or `AuthService` core interfaces.
+## 5. Frontend BFF Session Bridge
 
-## 5. Security Boundaries
+To keep JWT access tokens out of `localStorage` and inaccessible to client-side JavaScript:
+- `POST /api/auth/login` calls FastAPI `POST /api/v1/auth/login`, stores `access_token` in an `HttpOnly`, `SameSite=Lax`, `Secure` (in production, overridable via `COOKIE_SECURE`) cookie named `agentflow_session`, and returns only `{ authenticated: true, expires_in }`.
+- `POST /api/auth/logout` clears the cookie.
+- `/api/auth/me`, `/api/agents`, and `/api/agents/[id]` read `agentflow_session` server-side and attach `Authorization: Bearer <token>` when proxying to FastAPI. If FastAPI responds `401`, the stale cookie is cleared automatically.
+- `src/app/api/agents/[id]/route.ts` validates UUID format before forwarding to the backend.
+- `src/lib/api-client.ts` centralizes browser `fetch` calls and error-envelope parsing.
 
-- **Passwords:** Never stored in plaintext, never returned in responses, omitted from `User.__repr__`, and redacted (`[REDACTED]`) from Pydantic 422 validation responses.
-- **Secrets:** `AGENTFLOW_JWT_SECRET_KEY` is typed as `SecretStr` and validated to be at least 32 characters; no hardcoded fallback exists.
-- **Tokens:** Explicit algorithm allowlist prevents `alg: none` and algorithm confusion attacks; `exp`, `iat`, `iss`, `jti`, `sub`, and `type` are strictly required and validated.
-- **Error Envelope:** All exceptions return `{ "error": { "code", "message", "details?" } }`; unexpected exceptions are logged server-side and return a sanitized `500`.
-- **Logging:** Passwords, password hashes, bearer headers, and JWT values are never logged.
+## 6. API Endpoints (Backend)
 
-## 6. Future Orchestration Architecture (Planned)
-
-Subsequent sprints will layer `pgvector` embeddings, agent/workflow registries, LangGraph execution on Redis/Celery workers, Ollama local LLM inference, real-time trace streaming, and evaluation suites onto this foundation.
-
-## 7. Frontend Responsibilities (`frontend/`)
-
-Unchanged from Sprint 0: modular Next.js App Router shell, neutral Tailwind + shadcn/ui components, and honest overview placeholders ready for API integration in subsequent sprints.
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| `GET` | `/health` | Public | Service health check |
+| `POST` | `/api/v1/auth/register` | Public | Register a new user (`201`) |
+| `POST` | `/api/v1/auth/login` | Public | Authenticate and issue JWT (`200`) |
+| `GET` | `/api/v1/auth/me` | Bearer | Return authenticated user profile (`200`) |
+| `POST` | `/api/v1/agents` | Bearer | Create an owned agent (`201`) |
+| `GET` | `/api/v1/agents` | Bearer | Paginated list of owned agents (`limit` 1–100, `offset` >= 0) (`200`) |
+| `GET` | `/api/v1/agents/{agent_id}` | Bearer | Retrieve an owned agent (`200` / `404`) |
+| `PATCH` | `/api/v1/agents/{agent_id}` | Bearer | Partially update an owned agent (`200` / `404`) |
+| `DELETE` | `/api/v1/agents/{agent_id}` | Bearer | Delete an owned agent (`204` / `404`) |

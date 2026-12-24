@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
+import Link from "next/link";
 import { Menu } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -33,30 +34,28 @@ export function TopBar({ pageTitle }: TopBarProps) {
           </SheetTrigger>
           <SheetContent>
             <SheetTitle>{APP_CONFIG.name} Navigation</SheetTitle>
-            <SidebarNav onNavigate={() => setMobileMenuOpen(false)} />
+            <Suspense fallback={<div className="h-full w-full bg-sidebar" />}>
+              <SidebarNav onNavigate={() => setMobileMenuOpen(false)} />
+            </Suspense>
           </SheetContent>
         </Sheet>
 
         <div className="flex min-w-0 items-center gap-2 text-sm">
-          <span className="hidden text-muted-foreground sm:inline">
-            Workspace
-          </span>
+          <span className="hidden text-muted-foreground sm:inline">Workspace</span>
           <span className="hidden text-muted-foreground/50 sm:inline">/</span>
-          <span className="truncate font-medium text-foreground">
-            {pageTitle}
-          </span>
+          <span className="truncate font-medium text-foreground">{pageTitle}</span>
         </div>
       </div>
 
       <div className="flex items-center gap-2">
+        <Button asChild variant="outline" size="sm" className="h-7 px-2.5 text-xs">
+          <Link href="/login">Account</Link>
+        </Button>
         <Badge variant="outline" className="hidden font-mono text-[11px] sm:inline-flex">
           env: {APP_CONFIG.environment}
         </Badge>
         <Badge variant="accent" className="text-[11px]">
-          <span
-            className="h-1.5 w-1.5 rounded-full bg-accent-brand"
-            aria-hidden="true"
-          />
+          <span className="h-1.5 w-1.5 rounded-full bg-accent-brand" aria-hidden="true" />
           {APP_CONFIG.sprintLabel}
         </Badge>
       </div>

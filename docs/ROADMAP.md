@@ -1,24 +1,16 @@
 # AgentFlow — Development Roadmap (Sprint 0–11)
 
-This roadmap organizes AgentFlow into incremental, verifiable sprints. Each sprint delivers working software, documentation updates, and automated checks.
-
-| Sprint | Focus | Key Objectives & Expected Deliverables |
-| --- | --- | --- |
-| **Sprint 0** *(Current)* | Project Foundation | Monorepo structure, FastAPI foundation (`GET /health`, Pydantic config, error handlers, Pytest, Ruff), Next.js App Router + Tailwind + shadcn/ui shell, dashboard placeholders, core docs, initial Git commit. |
-| **Sprint 1** | Core Persistence & Migrations | PostgreSQL integration (SQLAlchemy async + Alembic), Docker Compose dev stack for DB, base entity conventions, `/api/v1` router prefix, frontend-to-backend health status integration. |
-| **Sprint 2** | Agent Registry (CRUD) | Agent data model and versioning, Pydantic schemas, CRUD REST endpoints, validation rules, frontend Agents list/detail/create views backed by live API data. |
-| **Sprint 3** | Local LLM Inference (Ollama) | Provider abstraction layer, Ollama client adapter, model discovery endpoint, health readiness checks for LLM runtime, configurable temperature/system prompt/context parameters. |
-| **Sprint 4** | Tool Registry & Sandboxed Execution | Typed tool definitions, built-in safe utility tools (e.g., calculator, structured HTTP/fetch stub with policy controls), JSON schema validation, tool execution audit records. |
-| **Sprint 5** | Workflow Specs & Graph Engine (LangGraph) | Declarative workflow graph schema (nodes, edges, conditional routing), LangGraph compiler/runner for single- and multi-agent flows, synchronous dry-run validation. |
-| **Sprint 6** | Async Execution (Redis & Celery) | Redis broker and result backend, Celery worker service, asynchronous run submission, retries/timeouts/cancellation, run lifecycle state machine (`queued`, `running`, `completed`, `failed`, `cancelled`). |
-| **Sprint 7** | Real-Time Observability & Traces | Step-level trace capture (inputs, outputs, latency, errors, token counts), Redis Pub/Sub + SSE streaming endpoint, live execution timeline UI in Next.js. |
-| **Sprint 8** | Knowledge Base & Memory (`pgvector`) | Document ingestion pipeline, chunking and embedding adapter (local embedding model), `pgvector` similarity search service, agent memory retrieval attached to workflow nodes. |
-| **Sprint 9** | Evaluation & Regression Suite | Evaluation datasets, repeatable benchmark runners across agent/prompt/model revisions, scoring evaluators, side-by-side comparison UI and historical trend views. |
-| **Sprint 10** | Auth, Workspaces & Security Hardening | User authentication and API keys, workspace scoping, encrypted provider secret storage, rate limiting, security audit, and stricter production CORS/CSP defaults. |
-| **Sprint 11** | Production Packaging & Release | Full Docker Compose / container hardening, CI pipeline (lint, typecheck, test, build), backup/migration runbook, performance profiling, v1.0 release documentation. |
-
-## Guiding Delivery Rules
-
-- Every sprint keeps the repository runnable and verified before moving forward.
-- Future infrastructure (LangGraph, Ollama, PostgreSQL/pgvector, Redis/Celery, Docker) is introduced only in the sprint that actively uses it.
-- Placeholder UI elements must remain honest about what is and is not yet implemented.
+| Sprint | Focus | Status | Key Objectives & Deliverables |
+| --- | --- | --- | --- |
+| **Sprint 0** | Project Foundation | Complete | Monorepo structure, FastAPI (`GET /health`), Next.js App Router + Tailwind + shadcn/ui shell, core docs, initial Git commit (`c5d90d9`). |
+| **Sprint 1** | Database & Auth Foundation | Complete | Async SQLAlchemy 2.x (`asyncpg`), Alembic (`0001_create_users_table`), `User` model, Argon2id, PyJWT, `/api/v1/auth/{register,login,me}` (`d51ffc2`). |
+| **Sprint 2** | Agent Creation & Configuration | Complete | `Agent` model & migration `0002_create_agents_table`, provider registry (`ollama`), owner-scoped `AgentService` & CRUD APIs, HttpOnly cookie BFF bridge, `/login` and `/agents` UI. |
+| **Sprint 3** | Local LLM Inference (Ollama) | Planned | Ollama runtime adapter, model discovery, readiness checks, single-agent test run endpoint. |
+| **Sprint 4** | Tool Registry & Sandboxed Execution | Planned | Typed tool schemas, safe built-in utilities, permission policies, tool audit logs. |
+| **Sprint 5** | Workflow Specs & Graph Engine (LangGraph) | Planned | Declarative multi-agent graph schema, LangGraph compiler/runner, dry-run validation. |
+| **Sprint 6** | Async Execution (Redis & Celery) | Planned | Job broker, background workers, retries/timeouts/cancellation, run state machine. |
+| **Sprint 7** | Real-Time Observability & Traces | Planned | Step-level trace capture, Redis Pub/Sub + SSE streaming, live execution timeline UI. |
+| **Sprint 8** | Knowledge Base & Memory (`pgvector`) | Planned | Document ingestion, chunking, local embeddings, `pgvector` similarity retrieval. |
+| **Sprint 9** | Evaluation & Regression Suite | Planned | Evaluation datasets, automated scoring across agent/model revisions, comparison UI. |
+| **Sprint 10** | Auth Hardening & Workspaces | Planned | Refresh-token rotation, workspaces, RBAC, encrypted secret vaulting, rate limiting. |
+| **Sprint 11** | Production Packaging & Release | Planned | Docker Compose hardening, CI pipeline, backup/migration runbooks, v1.0 release. |

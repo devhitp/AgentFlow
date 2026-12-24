@@ -13,6 +13,7 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.db.session import DatabaseManager
 from app.models.user import User
+from app.services.agent import AgentService
 from app.services.auth import AuthService
 
 _bearer_scheme = HTTPBearer(auto_error=False)
@@ -38,6 +39,13 @@ def get_auth_service(
     return AuthService(session=session, settings=settings)
 
 
+def get_agent_service(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> AgentService:
+    """Construct an AgentService bound to the current request's DB session."""
+    return AgentService(session=session)
+
+
 async def get_current_user(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)],
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
@@ -55,4 +63,5 @@ async def get_current_user(
 
 DbSession = Annotated[AsyncSession, Depends(get_db_session)]
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
+AgentServiceDep = Annotated[AgentService, Depends(get_agent_service)]
 CurrentUser = Annotated[User, Depends(get_current_user)]

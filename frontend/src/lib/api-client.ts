@@ -1,0 +1,125 @@
+import type {
+  Agent,
+  AgentCreateInput,
+  AgentListResponse,
+  AgentUpdateInput,
+  ApiErrorEnvelope,
+  UserProfile,
+} from "@/types/agent";
+
+export class ApiClientError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details?: unknown;
+
+  constructor(status: number, code: string, message: string, details?: unknown) {
+    super(message);
+    this.name = "ApiClientError";
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  const response = await fetch(path, {
+    ...init,
+    headers,
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  let data: unknown = null;
+  const contentType = response.headers.get("content-type") ?? "";
+  if (contentType.includes("application/json")) {
+    data = await response.json();
+  }
+
+  if (!response.ok) {
+    const envelope = (data ?? {}) as ApiErrorEnvelope;
+    throw new ApiClientError(
+      response.status,
+      envelope.error?.code ?? `http_${response.status}`,
+      envelope.error?.message ?? "Request failed",
+      envelope.error?.details
+    );
+  }
+
+  return data as T;
+}
+
+export const authApi = {
+  register(payload: { email: string; password: string }): Promise<UserProfile> {
+    return apiRequest<UserProfile>("/api/auth/register", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  login(payload: {
+    email: string;
+    password: string;
+  }): Promise<{ authenticated: boolean; expires_in: number }> {
+    return apiRequest<{ authenticated: boolean; expires_in: number }>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  logout(): Promise<{ authenticated: boolean }> {
+    return apiRequest<{ authenticated: boolean }>("/api/auth/logout", {
+      method: "POST",
+    });
+  },
+
+  me(): Promise<UserProfile> {
+    return apiRequest<UserProfile>("/api/auth/me", { method: "GET" });
+  },
+};
+
+export const agentsApi = {
+  list(params: { limit?: number; offset?: number } = {}): Promise<AgentListResponse> {
+    const search = new URLSearchParams();
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    if (params.offset !== undefined) search.set("offset", String(params.offset));
+    const query = search.toString();
+    return apiRequest<AgentListResponse>(`/api/agents${query ? `?${query}` : ""}`, {
+      method: "GET",
+    });
+  },
+
+  get(agentId: string): Promise<Agent> {
+    return apiRequest<Agent>(`/api/agents/${encodeURIComponent(agentId)}`, {
+      method: "GET",
+    });
+  },
+
+  create(payload: AgentCreateInput): Promise<Agent> {
+    return apiRequest<Agent>("/api/agents", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  update(agentId: string, payload: AgentUpdateInput): Promise<Agent> {
+    return apiRequest<Agent>(`/api/agents/${encodeURIComponent(agentId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  delete(agentId: string): Promise<void> {
+    return apiRequest<void>(`/api/agents/${encodeURIComponent(agentId)}`, {
+      method: "DELETE",
+    });
+  },
+};
