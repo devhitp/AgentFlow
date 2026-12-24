@@ -83,6 +83,30 @@ class Settings(BaseSettings):
     workflow_max_state_bytes: int = Field(default=65536, ge=1024, le=524288)
     workflow_recursion_limit: int = Field(default=40, ge=5, le=200)
 
+    # Embeddings & RAG Configuration
+    embedding_provider: Literal["ollama"] = "ollama"
+    ollama_embedding_model: str = Field(
+        default="nomic-embed-text",
+        min_length=1,
+        max_length=120,
+        description="Ollama embedding model identifier (must be pulled manually).",
+    )
+    embedding_dimensions: int = Field(default=768, ge=1, le=8192)
+    embedding_timeout_seconds: float = Field(default=60.0, ge=1.0, le=300.0)
+    embedding_batch_size: int = Field(default=16, ge=1, le=128)
+
+    # Knowledge Ingestion & Retrieval Limits
+    knowledge_max_file_bytes: int = Field(default=10 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024)
+    knowledge_max_extracted_chars: int = Field(default=500_000, ge=1000, le=5_000_000)
+    knowledge_chunk_size_chars: int = Field(default=3200, ge=200, le=16000)
+    knowledge_chunk_overlap_chars: int = Field(default=480, ge=0, le=4000)
+    knowledge_max_chunks_per_document: int = Field(default=500, ge=1, le=5000)
+    knowledge_default_top_k: int = Field(default=5, ge=1, le=20)
+    knowledge_default_similarity_threshold: float = Field(default=0.25, ge=0.0, le=1.0)
+    knowledge_max_context_bytes: int = Field(default=12288, ge=512, le=65536)
+    memory_max_context_bytes: int = Field(default=4096, ge=256, le=32768)
+    memory_default_top_k: int = Field(default=5, ge=1, le=20)
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def parse_cors_origins(cls, value: object) -> list[str]:

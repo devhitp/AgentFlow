@@ -1,4 +1,4 @@
-"""Reusable FastAPI dependencies for DB sessions, providers, tools, workflows, and auth."""
+"""Reusable FastAPI dependencies for DB, providers, embeddings, RAG, memory, and auth."""
 
 from __future__ import annotations
 
@@ -12,11 +12,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.db.session import DatabaseManager
+from app.embeddings.base import EmbeddingProvider
+from app.knowledge.ingestion import DocumentIngestionPipeline, IngestionConfig
+from app.knowledge.retrieval import (
+    KnowledgeRetrievalService,
+    PgVectorRetrievalRepository,
+    VectorRetrievalRepository,
+)
 from app.models.user import User
 from app.providers.base import ModelProvider
 from app.services.agent import AgentService
 from app.services.auth import AuthService
 from app.services.execution import AgentExecutionService, ExecutionLimits
+from app.services.knowledge_service import KnowledgeService
+from app.services.memory_service import MemoryService
 from app.services.tools import ToolBindingService
 from app.services.workflow_definition import WorkflowDefinitionService
 from app.services.workflow_execution import WorkflowExecutionService, WorkflowRunLimits
@@ -28,51 +37,59 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def get_app_settings(request: Request) -> Settings:
-    """Return active Settings stored on the FastAPI app state."""
     return request.app.state.settings
 
 
 async def get_db_session(request: Request) -> AsyncIterator[AsyncSession]:
-    """Yield a managed async database session tied to the application's DatabaseManager."""
     db_manager: DatabaseManager = request.app.state.db
     async for session in db_manager.session():
         yield session
 
 
 def get_providers(request: Request) -> dict[str, ModelProvider]:
-    """Return registered model providers stored on the FastAPI app state."""
     return request.app.state.providers
 
 
 def get_ollama_provider(
     providers: Annotated[dict[str, ModelProvider], Depends(get_providers)],
 ) -> ModelProvider:
-    """Return the configured Ollama ModelProvider instance."""
     return providers["ollama"]
 
 
+def get_embedding_provider(request: Request) -> EmbeddingProvider:
+    return request.app.state.embedding_provider
+
+
 def get_tool_registry(request: Request) -> ToolRegistry:
-    """Return the explicit tool registry stored on the FastAPI app state."""
     return request.app.state.tool_registry
 
 
 def get_tool_executor(request: Request) -> ToolExecutor:
-    """Return the bounded ToolExecutor stored on the FastAPI app state."""
     return request.app.state.tool_executor
+
+
+def get_vector_repository(
+    request: Request,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> VectorRetrievalRepository:
+    override: VectorRetrievalRepository | None = getattr(
+        request.app.state, "vector_repository", None
+    )
+    if override is not None:
+        return override
+    return PgVectorRetrievalRepository(session)
 
 
 def get_auth_service(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     settings: Annotated[Settings, Depends(get_app_settings)],
 ) -> AuthService:
-    """Construct an AuthService bound to the current request's DB session and settings."""
     return AuthService(session=session, settings=settings)
 
 
 def get_agent_service(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> AgentService:
-    """Construct an AgentService bound to the current request's DB session."""
     return AgentService(session=session)
 
 
@@ -81,11 +98,59 @@ def get_tool_binding_service(
     agent_service: Annotated[AgentService, Depends(get_agent_service)],
     tool_registry: Annotated[ToolRegistry, Depends(get_tool_registry)],
 ) -> ToolBindingService:
-    """Construct a ToolBindingService scoped to the current request."""
     return ToolBindingService(
         session=session,
         agent_service=agent_service,
         registry=tool_registry,
+    )
+
+
+def get_retrieval_service(
+    embedding_provider: Annotated[EmbeddingProvider, Depends(get_embedding_provider)],
+    repository: Annotated[VectorRetrievalRepository, Depends(get_vector_repository)],
+) -> KnowledgeRetrievalService:
+    return KnowledgeRetrievalService(
+        embedding_provider=embedding_provider,
+        repository=repository,
+    )
+
+
+def get_knowledge_service(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    agent_service: Annotated[AgentService, Depends(get_agent_service)],
+    embedding_provider: Annotated[EmbeddingProvider, Depends(get_embedding_provider)],
+    retrieval_service: Annotated[KnowledgeRetrievalService, Depends(get_retrieval_service)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
+) -> KnowledgeService:
+    ingestion_pipeline = DocumentIngestionPipeline(
+        session=session,
+        embedding_provider=embedding_provider,
+        config=IngestionConfig(
+            max_file_bytes=settings.knowledge_max_file_bytes,
+            max_extracted_chars=settings.knowledge_max_extracted_chars,
+            chunk_size_chars=settings.knowledge_chunk_size_chars,
+            chunk_overlap_chars=settings.knowledge_chunk_overlap_chars,
+            max_chunks_per_document=settings.knowledge_max_chunks_per_document,
+            embedding_batch_size=settings.embedding_batch_size,
+        ),
+    )
+    return KnowledgeService(
+        session=session,
+        agent_service=agent_service,
+        ingestion_pipeline=ingestion_pipeline,
+        retrieval_service=retrieval_service,
+    )
+
+
+def get_memory_service(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    agent_service: Annotated[AgentService, Depends(get_agent_service)],
+    embedding_provider: Annotated[EmbeddingProvider, Depends(get_embedding_provider)],
+) -> MemoryService:
+    return MemoryService(
+        session=session,
+        agent_service=agent_service,
+        embedding_provider=embedding_provider,
     )
 
 
@@ -96,13 +161,20 @@ def get_execution_service(
     tool_binding_service: Annotated[ToolBindingService, Depends(get_tool_binding_service)],
     tool_registry: Annotated[ToolRegistry, Depends(get_tool_registry)],
     tool_executor: Annotated[ToolExecutor, Depends(get_tool_executor)],
+    knowledge_service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+    retrieval_service: Annotated[KnowledgeRetrievalService, Depends(get_retrieval_service)],
+    memory_service: Annotated[MemoryService, Depends(get_memory_service)],
     settings: Annotated[Settings, Depends(get_app_settings)],
 ) -> AgentExecutionService:
-    """Construct an AgentExecutionService bound to the current session, tools, and providers."""
     limits = ExecutionLimits(
         max_rounds=settings.tool_max_rounds,
         max_calls_per_execution=settings.tool_max_calls_per_execution,
         max_context_bytes=settings.tool_max_context_bytes,
+        knowledge_top_k=settings.knowledge_default_top_k,
+        knowledge_similarity_threshold=settings.knowledge_default_similarity_threshold,
+        knowledge_max_context_bytes=settings.knowledge_max_context_bytes,
+        memory_top_k=settings.memory_default_top_k,
+        memory_max_context_bytes=settings.memory_max_context_bytes,
     )
     return AgentExecutionService(
         session=session,
@@ -111,6 +183,9 @@ def get_execution_service(
         tool_binding_service=tool_binding_service,
         tool_registry=tool_registry,
         tool_executor=tool_executor,
+        knowledge_service=knowledge_service,
+        retrieval_service=retrieval_service,
+        memory_service=memory_service,
         limits=limits,
     )
 
@@ -118,7 +193,6 @@ def get_execution_service(
 def get_workflow_validator(
     settings: Annotated[Settings, Depends(get_app_settings)],
 ) -> WorkflowValidationService:
-    """Construct a WorkflowValidationService configured from Settings."""
     return WorkflowValidationService(
         WorkflowValidationLimits(
             max_nodes=settings.workflow_max_nodes,
@@ -131,7 +205,6 @@ def get_workflow_definition_service(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     validator: Annotated[WorkflowValidationService, Depends(get_workflow_validator)],
 ) -> WorkflowDefinitionService:
-    """Construct a WorkflowDefinitionService bound to the current request."""
     return WorkflowDefinitionService(session=session, validator=validator)
 
 
@@ -144,7 +217,6 @@ def get_workflow_execution_service(
     agent_execution_service: Annotated[AgentExecutionService, Depends(get_execution_service)],
     settings: Annotated[Settings, Depends(get_app_settings)],
 ) -> WorkflowExecutionService:
-    """Construct a WorkflowExecutionService backed by LangGraph and AgentExecutionService."""
     return WorkflowExecutionService(
         session=session,
         definition_service=definition_service,
@@ -164,7 +236,6 @@ async def get_current_user(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)],
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
 ) -> User:
-    """Authenticate the caller via a Bearer JWT access token and return the active User."""
     if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials:
         raise AppError(
             "Authentication required",
@@ -175,11 +246,15 @@ async def get_current_user(
     return await auth_service.get_authenticated_user(credentials.credentials)
 
 
+AppSettingsDep = Annotated[Settings, Depends(get_app_settings)]
 DbSession = Annotated[AsyncSession, Depends(get_db_session)]
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 AgentServiceDep = Annotated[AgentService, Depends(get_agent_service)]
 ToolRegistryDep = Annotated[ToolRegistry, Depends(get_tool_registry)]
 ToolBindingServiceDep = Annotated[ToolBindingService, Depends(get_tool_binding_service)]
+KnowledgeServiceDep = Annotated[KnowledgeService, Depends(get_knowledge_service)]
+MemoryServiceDep = Annotated[MemoryService, Depends(get_memory_service)]
+EmbeddingProviderDep = Annotated[EmbeddingProvider, Depends(get_embedding_provider)]
 ExecutionServiceDep = Annotated[AgentExecutionService, Depends(get_execution_service)]
 WorkflowDefinitionServiceDep = Annotated[
     WorkflowDefinitionService, Depends(get_workflow_definition_service)

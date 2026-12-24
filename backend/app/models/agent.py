@@ -25,6 +25,8 @@ from app.core.providers import get_supported_provider_ids
 from app.db.base import Base
 
 if TYPE_CHECKING:
+    from app.models.agent_knowledge_binding import AgentKnowledgeBinding
+    from app.models.agent_memory import AgentMemory
     from app.models.execution import AgentExecution
     from app.models.tool_binding import AgentToolBinding
     from app.models.user import User
@@ -111,6 +113,14 @@ class Agent(Base):
         cascade="all, delete-orphan",
     )
     tool_bindings: Mapped[list[AgentToolBinding]] = relationship(
+        back_populates="agent",
+        cascade="all, delete-orphan",
+    )
+    knowledge_bindings: Mapped[list[AgentKnowledgeBinding]] = relationship(
+        back_populates="agent",
+        cascade="all, delete-orphan",
+    )
+    memories: Mapped[list[AgentMemory]] = relationship(
         back_populates="agent",
         cascade="all, delete-orphan",
     )

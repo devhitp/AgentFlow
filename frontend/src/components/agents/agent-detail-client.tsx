@@ -7,6 +7,8 @@ import { ArrowLeft, Play } from "lucide-react";
 
 import { AgentDeleteDialog } from "@/components/agents/agent-delete-dialog";
 import { AgentForm } from "@/components/agents/agent-form";
+import { AgentKnowledgePanel } from "@/components/agents/agent-knowledge-panel";
+import { AgentMemoryPanel } from "@/components/agents/agent-memory-panel";
 import { AgentToolsPanel } from "@/components/agents/agent-tools-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -162,6 +164,10 @@ export function AgentDetailClient({ agentId }: AgentDetailClientProps) {
       />
 
       <AgentToolsPanel agentId={agent.id} />
+
+      <AgentKnowledgePanel agentId={agent.id} />
+
+      <AgentMemoryPanel agentId={agent.id} />
     </div>
   );
 }

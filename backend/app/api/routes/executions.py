@@ -16,6 +16,7 @@ from app.schemas.execution import (
     AgentRunResponse,
     ExecutionListResponse,
     ExecutionResponse,
+    RetrievalMetadataResponse,
     ToolCallResponse,
 )
 
@@ -60,6 +61,14 @@ def _serialize_tool_calls(
     return serialized, total_duration
 
 
+def _serialize_retrieval(
+    raw: dict[str, object] | None,
+) -> RetrievalMetadataResponse | None:
+    if not raw:
+        return None
+    return RetrievalMetadataResponse.model_validate(raw)
+
+
 def _serialize_execution(execution: AgentExecution) -> ExecutionResponse:
     tool_calls, total_tool_duration = _serialize_tool_calls(execution.tool_calls)
     return ExecutionResponse(
@@ -79,6 +88,7 @@ def _serialize_execution(execution: AgentExecution) -> ExecutionResponse:
         tool_calls=tool_calls,
         tool_call_count=len(tool_calls),
         total_tool_duration_ms=total_tool_duration,
+        retrieval=_serialize_retrieval(execution.retrieval_metadata_json),
         created_at=execution.created_at,
         completed_at=execution.completed_at,
     )
@@ -116,6 +126,7 @@ async def run_agent(
         tool_calls=tool_calls,
         tool_call_count=len(tool_calls),
         total_tool_duration_ms=total_tool_duration,
+        retrieval=_serialize_retrieval(execution.retrieval_metadata_json),
         created_at=execution.created_at,
         completed_at=execution.completed_at,
     )

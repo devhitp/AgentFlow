@@ -35,6 +35,28 @@ export interface ToolCallRecord {
   created_at: string;
 }
 
+export interface RetrievalSource {
+  chunk_id: string;
+  document_id: string;
+  knowledge_base_id: string;
+  source_filename: string;
+  page_number: number | null;
+  chunk_index: number;
+  excerpt: string;
+  similarity_score: number;
+}
+
+export interface RetrievalMetadata {
+  knowledge_bases_searched: string[];
+  retrieved_chunk_ids: string[];
+  retrieved_document_ids: string[];
+  embedding_model: string | null;
+  retrieval_duration_ms: number | null;
+  memory_count: number;
+  memory_ids: string[];
+  sources: RetrievalSource[];
+}
+
 export interface AgentRunResult {
   execution_id: string;
   agent_id: string;
@@ -48,6 +70,7 @@ export interface AgentRunResult {
   tool_calls: ToolCallRecord[];
   tool_call_count: number;
   total_tool_duration_ms: number;
+  retrieval?: RetrievalMetadata | null;
   created_at: string;
   completed_at: string | null;
 }
@@ -69,6 +92,7 @@ export interface ExecutionRecord {
   tool_calls: ToolCallRecord[];
   tool_call_count: number;
   total_tool_duration_ms: number;
+  retrieval?: RetrievalMetadata | null;
   created_at: string;
   completed_at: string | null;
 }

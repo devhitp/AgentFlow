@@ -1,10 +1,11 @@
-"""Service layer for executing owned agents with bounded tool orchestration."""
+"""Service layer for executing owned agents with RAG, memory, and bounded tools."""
 
 from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 from fastapi import status
@@ -14,6 +15,9 @@ from sqlalchemy.orm import selectinload
 
 from app.core.errors import AppError
 from app.core.providers import SUPPORTED_PROVIDERS
+from app.knowledge.ranking import format_knowledge_context
+from app.knowledge.retrieval import KnowledgeRetrievalService
+from app.memory.retrieval import format_memory_context
 from app.models.execution import AgentExecution
 from app.models.tool_call import AgentExecutionToolCall
 from app.providers.base import (
@@ -23,24 +27,31 @@ from app.providers.base import (
     ProviderError,
 )
 from app.services.agent import AgentService
+from app.services.knowledge_service import KnowledgeService
+from app.services.memory_service import MemoryService
 from app.services.tools import ToolBindingService
 from app.tools.executor import ToolExecutor
 from app.tools.registry import ToolRegistry
 
 _MAX_ERROR_MESSAGE_LENGTH = 500
+_MAX_EXCERPT_LENGTH = 360
 
 
 @dataclass(frozen=True, slots=True)
 class ExecutionLimits:
-    """Server-enforced bounds for a single agent tool-calling execution."""
+    """Server-enforced bounds for a single agent execution."""
 
     max_rounds: int = 5
     max_calls_per_execution: int = 10
     max_context_bytes: int = 32768
+    knowledge_top_k: int = 5
+    knowledge_similarity_threshold: float = 0.25
+    knowledge_max_context_bytes: int = 12288
+    memory_top_k: int = 5
+    memory_max_context_bytes: int = 4096
 
 
 def _execution_not_found_error() -> AppError:
-    """Return a uniform 404 whether an execution is missing or owned by another user."""
     return AppError(
         "Execution not found",
         code="execution_not_found",
@@ -62,7 +73,7 @@ def _estimate_message_bytes(messages: list[ChatMessage]) -> int:
 
 
 class AgentExecutionService:
-    """Coordinates agent execution, bounded tool calling, and owner-scoped history."""
+    """Coordinates agent execution, optional RAG/memory injection, and bounded tools."""
 
     def __init__(
         self,
@@ -73,6 +84,9 @@ class AgentExecutionService:
         tool_binding_service: ToolBindingService,
         tool_registry: ToolRegistry,
         tool_executor: ToolExecutor,
+        knowledge_service: KnowledgeService | None = None,
+        retrieval_service: KnowledgeRetrievalService | None = None,
+        memory_service: MemoryService | None = None,
         limits: ExecutionLimits | None = None,
     ) -> None:
         self._session = session
@@ -81,6 +95,9 @@ class AgentExecutionService:
         self._tool_binding_service = tool_binding_service
         self._tool_registry = tool_registry
         self._tool_executor = tool_executor
+        self._knowledge_service = knowledge_service
+        self._retrieval_service = retrieval_service
+        self._memory_service = memory_service
         self._limits = limits or ExecutionLimits()
 
     async def _mark_failed(
@@ -111,7 +128,7 @@ class AgentExecutionService:
         agent_id: UUID,
         message: str,
     ) -> AgentExecution:
-        """Execute an active owned agent with bounded tool-calling rounds."""
+        """Execute an active owned agent with optional RAG, memory, and tool calling."""
         agent = await self._agent_service.get_agent(owner_id=owner_id, agent_id=agent_id)
 
         if not agent.is_active:
@@ -148,6 +165,84 @@ class AgentExecutionService:
         )
         enabled_tool_defs = tuple(self._tool_registry.get_definitions_for(enabled_tool_names))
 
+        # Load authorized knowledge bindings & agent memories before creating the run.
+        enabled_kb_ids: list[UUID] = []
+        if self._knowledge_service is not None:
+            enabled_kb_ids = await self._knowledge_service.get_enabled_kb_ids_for_agent(
+                owner_id=owner_id,
+                agent_id=agent.id,
+            )
+
+        knowledge_context_text = ""
+        memory_context_text = ""
+        retrieval_meta: dict[str, Any] | None = None
+
+        if enabled_kb_ids:
+            if self._retrieval_service is None:
+                raise AppError(
+                    "Knowledge retrieval service is not configured.",
+                    code="retrieval_unavailable",
+                    status_code=status.HTTP_501_NOT_IMPLEMENTED,
+                )
+            bundle = await self._retrieval_service.retrieve(
+                owner_id=owner_id,
+                knowledge_base_ids=enabled_kb_ids,
+                query=message,
+                top_k=self._limits.knowledge_top_k,
+                similarity_threshold=self._limits.knowledge_similarity_threshold,
+            )
+            knowledge_context_text, included_chunks = format_knowledge_context(
+                bundle.results,
+                max_bytes=self._limits.knowledge_max_context_bytes,
+            )
+            retrieval_meta = {
+                "knowledge_bases_searched": [str(kid) for kid in enabled_kb_ids],
+                "retrieved_chunk_ids": [str(c.chunk_id) for c in included_chunks],
+                "retrieved_document_ids": sorted({str(c.document_id) for c in included_chunks}),
+                "embedding_model": bundle.embedding_model,
+                "retrieval_duration_ms": bundle.duration_ms,
+                "memory_count": 0,
+                "memory_ids": [],
+                "sources": [
+                    {
+                        "chunk_id": str(c.chunk_id),
+                        "document_id": str(c.document_id),
+                        "knowledge_base_id": str(c.knowledge_base_id),
+                        "source_filename": c.source_filename,
+                        "page_number": c.page_number,
+                        "chunk_index": c.chunk_index,
+                        "excerpt": c.text[:_MAX_EXCERPT_LENGTH],
+                        "similarity_score": c.similarity_score,
+                    }
+                    for c in included_chunks
+                ],
+            }
+
+        if self._memory_service is not None:
+            memories = await self._memory_service.get_active_memories_for_execution(
+                owner_id=owner_id,
+                agent_id=agent.id,
+                top_k=self._limits.memory_top_k,
+            )
+            memory_context_text, included_memories = format_memory_context(
+                memories,
+                max_bytes=self._limits.memory_max_context_bytes,
+            )
+            if included_memories:
+                if retrieval_meta is None:
+                    retrieval_meta = {
+                        "knowledge_bases_searched": [],
+                        "retrieved_chunk_ids": [],
+                        "retrieved_document_ids": [],
+                        "embedding_model": None,
+                        "retrieval_duration_ms": None,
+                        "memory_count": 0,
+                        "memory_ids": [],
+                        "sources": [],
+                    }
+                retrieval_meta["memory_count"] = len(included_memories)
+                retrieval_meta["memory_ids"] = [str(m.id) for m in included_memories]
+
         execution = AgentExecution(
             agent_id=agent.id,
             owner_id=owner_id,
@@ -155,6 +250,7 @@ class AgentExecutionService:
             model_name=agent.model_name,
             provider=agent.provider,
             status="pending",
+            retrieval_metadata_json=retrieval_meta,
         )
         self._session.add(execution)
         await self._session.commit()
@@ -163,10 +259,16 @@ class AgentExecutionService:
         execution.status = "running"
         await self._session.commit()
 
+        # Keep system instructions, memory notes, untrusted knowledge, and user input distinct.
         messages: list[ChatMessage] = [
             ChatMessage(role="system", content=agent.system_prompt),
-            ChatMessage(role="user", content=message),
         ]
+        if memory_context_text:
+            messages.append(ChatMessage(role="system", content=memory_context_text))
+        if knowledge_context_text:
+            messages.append(ChatMessage(role="system", content=knowledge_context_text))
+        messages.append(ChatMessage(role="user", content=message))
+
         total_prompt_tokens: int | None = None
         total_completion_tokens: int | None = None
         total_duration_ms: int | None = None
@@ -215,7 +317,6 @@ class AgentExecutionService:
                     await self._session.commit()
                     return await self._reload_with_tool_calls(execution.id)
 
-                # Guard against exceeding total tool calls across this execution.
                 if total_tool_calls + len(result.tool_calls) > self._limits.max_calls_per_execution:
                     raise AppError(
                         f"Execution exceeded maximum allowed tool calls "
@@ -320,7 +421,6 @@ class AgentExecutionService:
         limit: int,
         offset: int,
     ) -> tuple[list[AgentExecution], int]:
-        """List paginated executions for an owned agent with tool calls eagerly loaded."""
         await self._agent_service.get_agent(owner_id=owner_id, agent_id=agent_id)
 
         count_stmt = (
@@ -353,7 +453,6 @@ class AgentExecutionService:
         owner_id: UUID,
         execution_id: UUID,
     ) -> AgentExecution:
-        """Retrieve a single execution owned by the authenticated user."""
         stmt = (
             select(AgentExecution)
             .where(

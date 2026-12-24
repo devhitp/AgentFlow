@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   AlertCircle,
+  BookOpen,
+  Brain,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -201,6 +203,9 @@ export function ExecutionHistoryPanel({ agentId, refreshToken }: ExecutionHistor
             <ul className="divide-y divide-border rounded-md border border-border">
               {items.map((record) => {
                 const usedTools = record.tool_call_count > 0;
+                const sources = record.retrieval?.sources ?? [];
+                const memoryCount = record.retrieval?.memory_count ?? 0;
+                const hasRetrieval = sources.length > 0 || memoryCount > 0;
                 const isExpanded = Boolean(expandedIds[record.id]);
                 return (
                   <li key={record.id} className="space-y-2 p-3.5">
@@ -221,6 +226,18 @@ export function ExecutionHistoryPanel({ agentId, refreshToken }: ExecutionHistor
                             LLM only
                           </Badge>
                         )}
+                        {sources.length > 0 ? (
+                          <Badge variant="neutral" className="text-[10px]">
+                            <BookOpen className="h-3 w-3" aria-hidden="true" />
+                            {sources.length} {sources.length === 1 ? "source" : "sources"}
+                          </Badge>
+                        ) : null}
+                        {memoryCount > 0 ? (
+                          <Badge variant="neutral" className="text-[10px]">
+                            <Brain className="h-3 w-3" aria-hidden="true" />
+                            {memoryCount} {memoryCount === 1 ? "memory" : "memories"}
+                          </Badge>
+                        ) : null}
                       </div>
                       <div className="flex items-center gap-3 font-mono text-[11px] text-muted-foreground">
                         <span>{formatDuration(record.total_duration_ms)}</span>
@@ -246,7 +263,7 @@ export function ExecutionHistoryPanel({ agentId, refreshToken }: ExecutionHistor
                       )}
                     </div>
 
-                    {usedTools ? (
+                    {usedTools || hasRetrieval ? (
                       <div className="pt-1">
                         <button
                           type="button"
@@ -263,52 +280,84 @@ export function ExecutionHistoryPanel({ agentId, refreshToken }: ExecutionHistor
                           ) : (
                             <ChevronRight className="h-3 w-3" aria-hidden="true" />
                           )}
-                          {isExpanded ? "Hide" : "Inspect"} tool-call sequence (
-                          {formatDuration(record.total_tool_duration_ms)} total)
+                          {isExpanded ? "Hide" : "Inspect"}{" "}
+                          {usedTools && hasRetrieval
+                            ? "tool calls & sources"
+                            : usedTools
+                              ? `tool-call sequence (${formatDuration(record.total_tool_duration_ms)} total)`
+                              : "retrieved sources"}
                         </button>
 
                         {isExpanded ? (
-                          <ul className="mt-2 space-y-1.5 rounded-md border border-border bg-muted/25 p-2.5">
-                            {record.tool_calls.map((call) => (
-                              <li
-                                key={call.id}
-                                className="flex flex-col gap-1 rounded border border-border bg-background px-2.5 py-2 text-[11px]"
-                              >
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="font-mono font-medium text-foreground">
-                                    R{call.round_number}·#{call.sequence_number} {call.tool_name}
-                                  </span>
-                                  <div className="flex items-center gap-2">
-                                    <Badge
-                                      variant={call.status === "failed" ? "outline" : "accent"}
-                                      className={
-                                        call.status === "failed"
-                                          ? "border-red-500/30 text-[10px] text-red-600 dark:text-red-400"
-                                          : "text-[10px]"
-                                      }
-                                    >
-                                      {call.status}
-                                    </Badge>
-                                    <span className="font-mono text-[10px] text-muted-foreground">
-                                      {formatDuration(call.duration_ms)}
-                                    </span>
-                                  </div>
-                                </div>
-                                <p className="font-mono text-[10px] text-muted-foreground">
-                                  args: {formatJson(call.arguments)}
-                                </p>
-                                {call.status === "failed" ? (
-                                  <p className="font-mono text-[10px] text-red-600 dark:text-red-400">
-                                    error: {call.error_code} — {call.error_message}
-                                  </p>
-                                ) : (
-                                  <p className="font-mono text-[10px] text-foreground">
-                                    result: {formatJson(call.output)}
-                                  </p>
-                                )}
-                              </li>
-                            ))}
-                          </ul>
+                          <div className="mt-2 space-y-2">
+                            {sources.length > 0 ? (
+                              <ul className="space-y-1.5 rounded-md border border-border bg-muted/25 p-2.5">
+                                {sources.map((src) => (
+                                  <li
+                                    key={src.chunk_id}
+                                    className="space-y-1 rounded border border-border bg-background px-2.5 py-2 text-[11px]"
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <span className="font-medium text-foreground">
+                                        {src.source_filename}
+                                        {src.page_number !== null ? ` (p. ${src.page_number})` : ""}
+                                      </span>
+                                      <Badge variant="accent" className="font-mono text-[10px]">
+                                        score {src.similarity_score.toFixed(3)}
+                                      </Badge>
+                                    </div>
+                                    <p className="line-clamp-3 text-[10px] text-muted-foreground">
+                                      {src.excerpt}
+                                    </p>
+                                  </li>
+                                ))}
+                              </ul>
+                            ) : null}
+
+                            {usedTools ? (
+                              <ul className="space-y-1.5 rounded-md border border-border bg-muted/25 p-2.5">
+                                {record.tool_calls.map((call) => (
+                                  <li
+                                    key={call.id}
+                                    className="flex flex-col gap-1 rounded border border-border bg-background px-2.5 py-2 text-[11px]"
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <span className="font-mono font-medium text-foreground">
+                                        R{call.round_number}·#{call.sequence_number} {call.tool_name}
+                                      </span>
+                                      <div className="flex items-center gap-2">
+                                        <Badge
+                                          variant={call.status === "failed" ? "outline" : "accent"}
+                                          className={
+                                            call.status === "failed"
+                                              ? "border-red-500/30 text-[10px] text-red-600 dark:text-red-400"
+                                              : "text-[10px]"
+                                          }
+                                        >
+                                          {call.status}
+                                        </Badge>
+                                        <span className="font-mono text-[10px] text-muted-foreground">
+                                          {formatDuration(call.duration_ms)}
+                                        </span>
+                                      </div>
+                                    </div>
+                                    <p className="font-mono text-[10px] text-muted-foreground">
+                                      args: {formatJson(call.arguments)}
+                                    </p>
+                                    {call.status === "failed" ? (
+                                      <p className="font-mono text-[10px] text-red-600 dark:text-red-400">
+                                        error: {call.error_code} — {call.error_message}
+                                      </p>
+                                    ) : (
+                                      <p className="font-mono text-[10px] text-foreground">
+                                        result: {formatJson(call.output)}
+                                      </p>
+                                    )}
+                                  </li>
+                                ))}
+                              </ul>
+                            ) : null}
+                          </div>
                         ) : null}
                       </div>
                     ) : null}

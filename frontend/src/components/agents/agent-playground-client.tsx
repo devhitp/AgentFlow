@@ -6,7 +6,9 @@ import { useRouter } from "next/navigation";
 import {
   AlertCircle,
   ArrowLeft,
+  BookOpen,
   Bot,
+  Brain,
   CheckCircle2,
   Loader2,
   RefreshCw,
@@ -23,7 +25,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Textarea } from "@/components/ui/textarea";
 import { ApiClientError, agentsApi, executionsApi, providersApi } from "@/lib/api-client";
 import type { Agent } from "@/types/agent";
-import type { InstalledModel, ProviderStatus, ToolCallRecord } from "@/types/execution";
+import type {
+  InstalledModel,
+  ProviderStatus,
+  RetrievalMetadata,
+  ToolCallRecord,
+} from "@/types/execution";
 
 interface PlaygroundMessage {
   id: string;
@@ -35,6 +42,7 @@ interface PlaygroundMessage {
   totalDurationMs?: number | null;
   toolCalls?: ToolCallRecord[];
   totalToolDurationMs?: number;
+  retrieval?: RetrievalMetadata | null;
 }
 
 function modelMatchesInstalled(requested: string, models: InstalledModel[]): boolean {
@@ -177,6 +185,7 @@ export function AgentPlaygroundClient({ agentId }: AgentPlaygroundClientProps) {
           totalDurationMs: result.total_duration_ms,
           toolCalls: result.tool_calls,
           totalToolDurationMs: result.total_tool_duration_ms,
+          retrieval: result.retrieval ?? null,
         },
       ]);
       setHistoryRefreshToken((n) => n + 1);
@@ -357,8 +366,70 @@ export function AgentPlaygroundClient({ agentId }: AgentPlaygroundClientProps) {
             ) : (
               messages.map((msg) => {
                 const toolCalls = msg.toolCalls ?? [];
+                const sources = msg.retrieval?.sources ?? [];
+                const memoryCount = msg.retrieval?.memory_count ?? 0;
                 return (
                   <div key={msg.id} className="space-y-2.5">
+                    {msg.role === "assistant" && (sources.length > 0 || memoryCount > 0) ? (
+                      <div className="space-y-2 rounded-md border border-border bg-background/80 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium text-foreground">
+                          <span className="inline-flex items-center gap-1.5">
+                            <BookOpen
+                              className="h-3.5 w-3.5 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                            Retrieved Context
+                          </span>
+                          <span className="inline-flex flex-wrap items-center gap-2 font-mono text-[10px] text-muted-foreground">
+                            {sources.length > 0 ? (
+                              <span>
+                                {sources.length} {sources.length === 1 ? "source" : "sources"}
+                              </span>
+                            ) : null}
+                            {memoryCount > 0 ? (
+                              <span className="inline-flex items-center gap-1">
+                                <Brain className="h-3 w-3" aria-hidden="true" />
+                                {memoryCount} {memoryCount === 1 ? "memory" : "memories"}
+                              </span>
+                            ) : null}
+                            {msg.retrieval?.retrieval_duration_ms !== null &&
+                            msg.retrieval?.retrieval_duration_ms !== undefined ? (
+                              <span>{formatDuration(msg.retrieval.retrieval_duration_ms)}</span>
+                            ) : null}
+                          </span>
+                        </div>
+                        {sources.length > 0 ? (
+                          <ul className="space-y-1.5">
+                            {sources.map((src) => (
+                              <li
+                                key={src.chunk_id}
+                                className="space-y-1 rounded border border-border bg-muted/30 px-2.5 py-2 text-[11px]"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-medium text-foreground">
+                                      {src.source_filename}
+                                    </span>
+                                    {src.page_number !== null ? (
+                                      <Badge variant="outline" className="font-mono text-[10px]">
+                                        p. {src.page_number}
+                                      </Badge>
+                                    ) : null}
+                                  </div>
+                                  <Badge variant="accent" className="font-mono text-[10px]">
+                                    score {src.similarity_score.toFixed(3)}
+                                  </Badge>
+                                </div>
+                                <p className="line-clamp-3 text-[11px] leading-relaxed text-muted-foreground">
+                                  {src.excerpt}
+                                </p>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : null}
+                      </div>
+                    ) : null}
+
                     {msg.role === "assistant" && toolCalls.length > 0 ? (
                       <div className="space-y-2 rounded-md border border-border bg-background/80 p-3">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium text-foreground">

@@ -19,6 +19,18 @@ import type {
   ToolListResponse,
 } from "@/types/tool";
 import type {
+  AgentKnowledgeBindingsResponse,
+  AgentMemory,
+  DocumentListResponse,
+  EmbeddingStatus,
+  KnowledgeBase,
+  KnowledgeBaseListResponse,
+  KnowledgeDocument,
+  KnowledgeSearchResponse,
+  MemoryListResponse,
+  MemoryType,
+} from "@/types/knowledge";
+import type {
   Workflow,
   WorkflowCreateInput,
   WorkflowExecution,
@@ -44,7 +56,7 @@ export class ApiClientError extends Error {
 
 async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
-  if (init.body && !headers.has("Content-Type")) {
+  if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
 
@@ -279,6 +291,153 @@ export const workflowsApi = {
     return apiRequest<WorkflowStep[]>(
       `/api/workflow-executions/${encodeURIComponent(executionId)}/steps`,
       { method: "GET" }
+    );
+  },
+};
+
+export const knowledgeApi = {
+  embeddingStatus(): Promise<EmbeddingStatus> {
+    return apiRequest<EmbeddingStatus>("/api/providers/embeddings/status", { method: "GET" });
+  },
+
+  listBases(params: { limit?: number; offset?: number } = {}): Promise<KnowledgeBaseListResponse> {
+    const search = new URLSearchParams();
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    if (params.offset !== undefined) search.set("offset", String(params.offset));
+    const q = search.toString();
+    return apiRequest<KnowledgeBaseListResponse>(`/api/knowledge-bases${q ? `?${q}` : ""}`, {
+      method: "GET",
+    });
+  },
+
+  getBase(kbId: string): Promise<KnowledgeBase> {
+    return apiRequest<KnowledgeBase>(`/api/knowledge-bases/${encodeURIComponent(kbId)}`, {
+      method: "GET",
+    });
+  },
+
+  createBase(payload: { name: string; description?: string | null }): Promise<KnowledgeBase> {
+    return apiRequest<KnowledgeBase>("/api/knowledge-bases", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateBase(
+    kbId: string,
+    payload: { name?: string; description?: string | null }
+  ): Promise<KnowledgeBase> {
+    return apiRequest<KnowledgeBase>(`/api/knowledge-bases/${encodeURIComponent(kbId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteBase(kbId: string): Promise<void> {
+    return apiRequest<void>(`/api/knowledge-bases/${encodeURIComponent(kbId)}`, {
+      method: "DELETE",
+    });
+  },
+
+  listDocuments(
+    kbId: string,
+    params: { limit?: number; offset?: number } = {}
+  ): Promise<DocumentListResponse> {
+    const search = new URLSearchParams();
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    if (params.offset !== undefined) search.set("offset", String(params.offset));
+    const q = search.toString();
+    return apiRequest<DocumentListResponse>(
+      `/api/knowledge-bases/${encodeURIComponent(kbId)}/documents${q ? `?${q}` : ""}`,
+      { method: "GET" }
+    );
+  },
+
+  uploadDocument(kbId: string, file: File): Promise<KnowledgeDocument> {
+    const formData = new FormData();
+    formData.append("file", file);
+    return apiRequest<KnowledgeDocument>(
+      `/api/knowledge-bases/${encodeURIComponent(kbId)}/documents`,
+      { method: "POST", body: formData }
+    );
+  },
+
+  deleteDocument(documentId: string): Promise<void> {
+    return apiRequest<void>(`/api/documents/${encodeURIComponent(documentId)}`, {
+      method: "DELETE",
+    });
+  },
+
+  search(
+    kbId: string,
+    payload: { query: string; top_k?: number; similarity_threshold?: number }
+  ): Promise<KnowledgeSearchResponse> {
+    return apiRequest<KnowledgeSearchResponse>(
+      `/api/knowledge-bases/${encodeURIComponent(kbId)}/search`,
+      { method: "POST", body: JSON.stringify(payload) }
+    );
+  },
+
+  getAgentKnowledge(agentId: string): Promise<AgentKnowledgeBindingsResponse> {
+    return apiRequest<AgentKnowledgeBindingsResponse>(
+      `/api/agents/${encodeURIComponent(agentId)}/knowledge`,
+      { method: "GET" }
+    );
+  },
+
+  updateAgentKnowledge(
+    agentId: string,
+    bindings: { knowledge_base_id: string; enabled: boolean }[]
+  ): Promise<AgentKnowledgeBindingsResponse> {
+    return apiRequest<AgentKnowledgeBindingsResponse>(
+      `/api/agents/${encodeURIComponent(agentId)}/knowledge`,
+      { method: "PUT", body: JSON.stringify({ bindings }) }
+    );
+  },
+};
+
+export const memoryApi = {
+  list(
+    agentId: string,
+    params: { limit?: number; offset?: number; memory_type?: MemoryType; is_active?: boolean } = {}
+  ): Promise<MemoryListResponse> {
+    const search = new URLSearchParams();
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    if (params.offset !== undefined) search.set("offset", String(params.offset));
+    if (params.memory_type) search.set("memory_type", params.memory_type);
+    if (params.is_active !== undefined) search.set("is_active", String(params.is_active));
+    const q = search.toString();
+    return apiRequest<MemoryListResponse>(
+      `/api/agents/${encodeURIComponent(agentId)}/memories${q ? `?${q}` : ""}`,
+      { method: "GET" }
+    );
+  },
+
+  create(
+    agentId: string,
+    payload: { memory_type: MemoryType; content: string; is_active?: boolean }
+  ): Promise<AgentMemory> {
+    return apiRequest<AgentMemory>(`/api/agents/${encodeURIComponent(agentId)}/memories`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  update(
+    agentId: string,
+    memoryId: string,
+    payload: { memory_type?: MemoryType; content?: string; is_active?: boolean }
+  ): Promise<AgentMemory> {
+    return apiRequest<AgentMemory>(
+      `/api/agents/${encodeURIComponent(agentId)}/memories/${encodeURIComponent(memoryId)}`,
+      { method: "PATCH", body: JSON.stringify(payload) }
+    );
+  },
+
+  delete(agentId: string, memoryId: string): Promise<void> {
+    return apiRequest<void>(
+      `/api/agents/${encodeURIComponent(agentId)}/memories/${encodeURIComponent(memoryId)}`,
+      { method: "DELETE" }
     );
   },
 };

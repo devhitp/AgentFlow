@@ -76,4 +76,41 @@
 
 ## 6. Checkpointing & Recovery Limitations
 - Each run executes a fresh compiled `StateGraph` with JSON-serializable state and persists every completed step immediately to SQLAlchemy.
-- Durable process-crash resume via a persistent PostgreSQL LangGraph checkpointer is **not** implemented in Sprint 5 and is planned for a future sprint.
+- Durable process-crash resume via a persistent PostgreSQL LangGraph checkpointer is **not** implemented yet and is planned for a future sprint.
+
+## 7. RAG & Persistent Agent Memory (Sprint 6)
+
+### Modules
+- `backend/app/embeddings/`: `EmbeddingProvider` Protocol (`check_health`, `get_model_info`, `list_models`, `embed_texts`, `embed_query`, `close`), `validate_vectors()` enforcing count/dimensions/finiteness, and `OllamaEmbeddingProvider` using native `POST /api/embed` (`follow_redirects=False`, reusable `httpx.AsyncClient`).
+- `backend/app/knowledge/`:
+  - `extraction.py`: Safe in-memory extraction for `.pdf` (`pypdf`, no OCR), `.txt`, and `.md`/`.markdown`, path traversal sanitization, UTF-8 validation, size caps, SHA-256 checksums.
+  - `chunking.py`: Deterministic overlapping character chunker (defaults `3200` chars ≈ 800 tokens, `480` chars ≈ 120 tokens overlap, paragraph/sentence/word boundary alignment, PDF `page_number` preservation).
+  - `ingestion.py`: `DocumentIngestionPipeline` (`pending` → `processing` → `completed` / `failed`), batch embedding, duplicate checksum `409`, partial chunk cleanup on error.
+  - `retrieval.py`: `VectorRetrievalRepository` Protocol and `PgVectorRetrievalRepository` using `cosine_distance` on PostgreSQL; returns `501 vector_search_requires_postgresql` on non-PostgreSQL dialects.
+  - `ranking.py`: `RetrievedChunk`, `cosine_similarity`, and `format_knowledge_context()` delimiting retrieved chunks as `UNTRUSTED REFERENCE DATA`.
+- `backend/app/memory/`: `schemas.py` and `retrieval.py` (`format_memory_context()` kept distinct from system prompt and knowledge excerpts).
+- `backend/app/services/knowledge_service.py` & `memory_service.py`: Owner-scoped CRUD, bindings, and optional embedding persistence (memory CRUD succeeds with `embedding_model=None` when no embedding model is installed).
+
+### Database Schema (Migration `0006_add_rag_and_memory`)
+- Enables `CREATE EXTENSION IF NOT EXISTS vector` on PostgreSQL.
+- `knowledge_bases`: UUID PK, `owner_id` FK (`CASCADE`), `name`, `description`, timestamps.
+- `knowledge_documents`: UUID PK, `knowledge_base_id` FK (`CASCADE`), `owner_id` FK (`CASCADE`), `display_filename`, `mime_type`, `file_size_bytes`, unique `(knowledge_base_id, checksum_sha256)`, `status`, `metadata_json`, `chunk_count`, `embedding_model`, `embedding_dimensions`, sanitized errors, timestamps.
+- `document_chunks`: UUID PK, `document_id`, `knowledge_base_id`, `owner_id`, `chunk_index`, `content`, `metadata_json`, `embedding` (`VECTOR(768)` on PostgreSQL, `JSON` variant for SQLite schema compatibility), `embedding_model`, `embedding_dimensions`, HNSW cosine index `ix_document_chunks_embedding_hnsw` on PostgreSQL.
+- `agent_knowledge_bindings`: UUID PK, unique `(agent_id, knowledge_base_id)`, `enabled`, timestamps.
+- `agent_memories`: UUID PK, `owner_id`, `agent_id`, `memory_type` (`preference`/`project_context`/`instruction`/`fact`/`other`), `content`, `metadata_json`, optional `embedding`, `embedding_model`, `is_active`, timestamps.
+- `agent_executions.retrieval_metadata_json`: JSON storing searched KB IDs, retrieved chunk/document IDs, embedding model, retrieval duration, memory IDs/count, and source excerpts (never raw vectors).
+
+### RAG & Memory API Endpoints
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/providers/embeddings/status` | Bearer | Embedding provider connectivity & model availability |
+| `GET` | `/api/v1/providers/embeddings/models` | Bearer | Installed models on embedding provider |
+| `POST/GET` | `/api/v1/knowledge-bases` | Bearer | Create / list owned knowledge bases |
+| `GET/PATCH/DELETE` | `/api/v1/knowledge-bases/{kb_id}` | Bearer | Read / update / delete owned knowledge base |
+| `POST/GET` | `/api/v1/knowledge-bases/{kb_id}/documents` | Bearer | Upload (multipart) / list documents |
+| `GET/DELETE` | `/api/v1/documents/{document_id}` | Bearer | Read / delete owned document |
+| `POST` | `/api/v1/knowledge-bases/{kb_id}/search` | Bearer | Semantic cosine search (`501` on SQLite) |
+| `GET/PUT` | `/api/v1/agents/{agent_id}/knowledge` | Bearer | List / update agent knowledge bindings |
+| `POST/GET` | `/api/v1/agents/{agent_id}/memories` | Bearer | Explicitly create / list agent memories |
+| `GET/PATCH/DELETE` | `/api/v1/agents/{agent_id}/memories/{memory_id}` | Bearer | Read / update / delete owned memory |

@@ -31,8 +31,17 @@ AgentFlow is an AI Agent Management and Orchestration Platform for developers an
 - **FR-5.7:** Server-enforced limits for nodes, edges, steps, duration, input bytes, state bytes, and recursion limit.
 - **FR-5.8:** Frontend pages for workflow list, guided creation, detail/edit, execution run, and step-by-step trace inspection.
 
-## 3. Planned Capabilities (Sprint 6–11)
-- Redis/Celery async background execution, visual workflow editor (React Flow), streaming traces, `pgvector` RAG memory, evaluations, durable PostgreSQL checkpointing, auth hardening, and Docker packaging.
+### Sprint 6 — RAG & Persistent Agent Memory
+- **FR-6.1:** Reusable embedding provider abstraction (`OllamaEmbeddingProvider` using native `POST /api/embed`) with strict dimension/finiteness validation and configurable model settings.
+- **FR-6.2:** Owner-scoped knowledge bases CRUD (`knowledge_bases`) and safe document ingestion (`knowledge_documents`, `document_chunks`) for PDF (text-based, no OCR), TXT, and Markdown with SHA-256 deduplication and deterministic overlapping chunking.
+- **FR-6.3:** PostgreSQL `pgvector` cosine-similarity retrieval with explicit `501` refusal on non-PostgreSQL backends (never fabricates vector search).
+- **FR-6.4:** Explicit agent-to-knowledge-base bindings (`agent_knowledge_bindings`) enforcing ownership and disabling unbound access across single-agent and LangGraph workflow executions.
+- **FR-6.5:** Explicit persistent agent memories (`agent_memories`) scoped by owner and agent with CRUD, type/active filters, and zero automatic conversation saving.
+- **FR-6.6:** Context injection into `AgentExecutionService` separating system prompt, curated memories, and delimited untrusted knowledge excerpts, with persisted source citations (`retrieval_metadata_json`).
+- **FR-6.7:** Frontend UI for `/knowledge`, `/knowledge/[id]`, Agent Knowledge & Memory panels, Playground/History citations, and Workflow step source inspection.
+
+## 3. Planned Capabilities (Sprint 7–11)
+- Redis/Celery async background execution, visual workflow editor (React Flow), streaming traces, evaluations, durable PostgreSQL checkpointing, auth hardening, and Docker packaging.
 
 ## 4. Non-Functional & Security Requirements
 - Strict owner scoping on every workflow, agent, and execution endpoint (uniform `404`).

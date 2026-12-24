@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, BookOpen, Brain, Loader2 } from "lucide-react";
 
 import {
   formatDateTime,
@@ -13,7 +13,8 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { ApiClientError, workflowsApi } from "@/lib/api-client";
+import { ApiClientError, executionsApi, workflowsApi } from "@/lib/api-client";
+import type { ExecutionRecord } from "@/types/execution";
 import type { WorkflowExecution } from "@/types/workflow";
 
 interface WorkflowExecutionDetailClientProps {
@@ -29,6 +30,28 @@ export function WorkflowExecutionDetailClient({
   const [execution, setExecution] = useState<WorkflowExecution | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [stepDetails, setStepDetails] = useState<Record<string, ExecutionRecord>>({});
+  const [loadingDetailId, setLoadingDetailId] = useState<string | null>(null);
+
+  async function handleLoadStepDetail(agentExecutionId: string) {
+    if (stepDetails[agentExecutionId]) {
+      setStepDetails((prev) => {
+        const next = { ...prev };
+        delete next[agentExecutionId];
+        return next;
+      });
+      return;
+    }
+    setLoadingDetailId(agentExecutionId);
+    try {
+      const record = await executionsApi.get(agentExecutionId);
+      setStepDetails((prev) => ({ ...prev, [agentExecutionId]: record }));
+    } catch {
+      // Leave collapsed on error; user can retry.
+    } finally {
+      setLoadingDetailId(null);
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -163,9 +186,75 @@ export function WorkflowExecutionDetailClient({
                 </div>
 
                 {step.agent_execution_id ? (
-                  <p className="font-mono text-[10px] text-muted-foreground">
-                    agent_execution_id: {step.agent_execution_id}
-                  </p>
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <p className="font-mono text-[10px] text-muted-foreground">
+                        agent_execution_id: {step.agent_execution_id}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void handleLoadStepDetail(step.agent_execution_id!)}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                        disabled={loadingDetailId === step.agent_execution_id}
+                      >
+                        {loadingDetailId === step.agent_execution_id ? (
+                          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <BookOpen className="h-3 w-3" aria-hidden="true" />
+                        )}
+                        {stepDetails[step.agent_execution_id]
+                          ? "Hide sources & metadata"
+                          : "Inspect sources & metadata"}
+                      </button>
+                    </div>
+                    {stepDetails[step.agent_execution_id] ? (
+                      <div className="space-y-1.5 rounded border border-border bg-muted/20 p-2.5 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
+                          <span className="inline-flex items-center gap-1">
+                            <BookOpen className="h-3 w-3" aria-hidden="true" />
+                            {stepDetails[step.agent_execution_id].retrieval?.sources.length ?? 0}{" "}
+                            sources
+                          </span>
+                          <span className="inline-flex items-center gap-1">
+                            <Brain className="h-3 w-3" aria-hidden="true" />
+                            {stepDetails[step.agent_execution_id].retrieval?.memory_count ?? 0}{" "}
+                            memories
+                          </span>
+                          <span className="font-mono text-[10px]">
+                            tools: {stepDetails[step.agent_execution_id].tool_call_count}
+                          </span>
+                        </div>
+                        {(stepDetails[step.agent_execution_id].retrieval?.sources ?? []).length >
+                        0 ? (
+                          <ul className="space-y-1 pt-1">
+                            {stepDetails[step.agent_execution_id].retrieval!.sources.map((src) => (
+                              <li
+                                key={src.chunk_id}
+                                className="rounded border border-border bg-background px-2 py-1.5"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-medium text-foreground">
+                                    {src.source_filename}
+                                    {src.page_number !== null ? ` (p. ${src.page_number})` : ""}
+                                  </span>
+                                  <span className="font-mono text-[10px] text-accent-brand">
+                                    score {src.similarity_score.toFixed(3)}
+                                  </span>
+                                </div>
+                                <p className="mt-0.5 line-clamp-2 text-[10px] text-muted-foreground">
+                                  {src.excerpt}
+                                </p>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="text-[10px] text-muted-foreground">
+                            No document sources retrieved for this step.
+                          </p>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
                 ) : null}
 
                 <div className="grid gap-2.5 sm:grid-cols-2">

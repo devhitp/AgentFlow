@@ -1,4 +1,4 @@
-"""Pydantic schemas for agent execution requests, results, tool calls, and history."""
+"""Pydantic schemas for agent execution requests, results, tool calls, and RAG metadata."""
 
 from __future__ import annotations
 
@@ -46,6 +46,32 @@ class ToolCallResponse(BaseModel):
     created_at: datetime
 
 
+class RetrievalSourceResponse(BaseModel):
+    """Safe source citation recorded for a chunk retrieved during execution."""
+
+    chunk_id: str
+    document_id: str
+    knowledge_base_id: str
+    source_filename: str
+    page_number: int | None = None
+    chunk_index: int
+    excerpt: str
+    similarity_score: float
+
+
+class RetrievalMetadataResponse(BaseModel):
+    """Traceability metadata for RAG and memory context used during execution."""
+
+    knowledge_bases_searched: list[str] = Field(default_factory=list)
+    retrieved_chunk_ids: list[str] = Field(default_factory=list)
+    retrieved_document_ids: list[str] = Field(default_factory=list)
+    embedding_model: str | None = None
+    retrieval_duration_ms: int | None = None
+    memory_count: int = 0
+    memory_ids: list[str] = Field(default_factory=list)
+    sources: list[RetrievalSourceResponse] = Field(default_factory=list)
+
+
 class AgentRunResponse(BaseModel):
     """Response returned after a completed agent execution."""
 
@@ -61,6 +87,7 @@ class AgentRunResponse(BaseModel):
     tool_calls: list[ToolCallResponse] = Field(default_factory=list)
     tool_call_count: int = 0
     total_tool_duration_ms: int = 0
+    retrieval: RetrievalMetadataResponse | None = None
     created_at: datetime
     completed_at: datetime | None = None
 
@@ -84,6 +111,7 @@ class ExecutionResponse(BaseModel):
     tool_calls: list[ToolCallResponse] = Field(default_factory=list)
     tool_call_count: int = 0
     total_tool_duration_ms: int = 0
+    retrieval: RetrievalMetadataResponse | None = None
     created_at: datetime
     completed_at: datetime | None
 

@@ -8,16 +8,30 @@
 - **Ollama** (for live local LLM inference)
 - **Git** `2.40+`
 
-## 2. Local PostgreSQL Setup on Windows (Without Docker)
+## 2. Local PostgreSQL & pgvector Setup on Windows (Without Docker)
 
 1. Install PostgreSQL 15/16/17 from [postgresql.org/download/windows](https://www.postgresql.org/download/windows/) (keep port `5432`, include `psql`).
-2. Create role and databases:
+2. Install the `pgvector` extension for your PostgreSQL version, then create role, databases, and enable the extension:
    ```sql
    CREATE ROLE agentflow_user WITH LOGIN PASSWORD 'choose-a-strong-local-password';
    CREATE DATABASE agentflow OWNER agentflow_user;
    CREATE DATABASE agentflow_test OWNER agentflow_user;
+   \c agentflow
+   CREATE EXTENSION IF NOT EXISTS vector;
+   \c agentflow_test
+   CREATE EXTENSION IF NOT EXISTS vector;
    ```
 3. Set `AGENTFLOW_DATABASE_URL` in `.env` and run `alembic upgrade head` inside `backend/`.
+
+## 2.1 Optional Local Embedding Model (Ollama)
+
+Document ingestion and semantic search default to `nomic-embed-text` (`768` dimensions). AgentFlow **never** downloads models automatically. To enable live local embeddings:
+
+```powershell
+ollama pull nomic-embed-text
+```
+
+Changing `AGENTFLOW_OLLAMA_EMBEDDING_MODEL` or `AGENTFLOW_EMBEDDING_DIMENSIONS` requires re-ingesting documents so stored vectors remain compatible.
 
 ## 3. Running Locally
 
@@ -25,7 +39,7 @@
 # Backend (from backend/)
 .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-alembic upgrade head          # Applies 0001 -> 0002 -> 0003 -> 0004 -> 0005
+alembic upgrade head          # Applies 0001 -> 0002 -> 0003 -> 0004 -> 0005 -> 0006
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 
 # Frontend (from frontend/)

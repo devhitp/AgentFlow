@@ -115,6 +115,7 @@ def test_alembic_configuration_and_offline_postgres_sql(
     script = ScriptDirectory.from_config(cfg)
     revisions = [rev.revision for rev in script.walk_revisions()]
     assert revisions == [
+        "0006_add_rag_and_memory",
         "0005_create_workflows_tables",
         "0004_add_agent_tools_and_tool_calls",
         "0003_create_agent_executions_table",
@@ -124,6 +125,7 @@ def test_alembic_configuration_and_offline_postgres_sql(
 
     command.upgrade(cfg, "head", sql=True)
     generated_sql = capsys.readouterr().out
+    assert "CREATE EXTENSION IF NOT EXISTS vector" in generated_sql
     assert "CREATE TABLE users" in generated_sql
     assert "CREATE TABLE agents" in generated_sql
     assert "CREATE TABLE agent_executions" in generated_sql
@@ -134,6 +136,15 @@ def test_alembic_configuration_and_offline_postgres_sql(
     assert "CREATE TABLE workflow_edges" in generated_sql
     assert "CREATE TABLE workflow_executions" in generated_sql
     assert "CREATE TABLE workflow_steps" in generated_sql
+    assert "CREATE TABLE knowledge_bases" in generated_sql
+    assert "CREATE TABLE knowledge_documents" in generated_sql
+    assert "CREATE TABLE document_chunks" in generated_sql
+    assert "CREATE TABLE agent_knowledge_bindings" in generated_sql
+    assert "CREATE TABLE agent_memories" in generated_sql
+    assert "VECTOR(768)" in generated_sql or "vector(768)" in generated_sql
+    assert "ix_document_chunks_embedding_hnsw" in generated_sql
+    assert "hnsw" in generated_sql.lower()
+    assert "retrieval_metadata_json" in generated_sql
     assert "UUID NOT NULL" in generated_sql
     assert "CREATE UNIQUE INDEX ix_users_email ON users (email)" in generated_sql
     assert "CREATE INDEX ix_agents_owner_id ON agents (owner_id)" in generated_sql
@@ -156,6 +167,11 @@ def test_alembic_configuration_and_offline_postgres_sql(
         "workflow_edges",
         "workflow_executions",
         "workflow_steps",
+        "knowledge_bases",
+        "knowledge_documents",
+        "document_chunks",
+        "agent_knowledge_bindings",
+        "agent_memories",
     }.issubset(Base.metadata.tables.keys())
 
 
@@ -168,7 +184,7 @@ def test_alembic_online_upgrade_and_downgrade_roundtrip(tmp_path: Path) -> None:
     cfg.set_main_option("sqlalchemy.url", f"sqlite+aiosqlite:///{db_file.as_posix()}")
 
     command.upgrade(cfg, "head")
-    command.downgrade(cfg, "0004_add_agent_tools_and_tool_calls")
+    command.downgrade(cfg, "0005_create_workflows_tables")
     command.upgrade(cfg, "head")
     command.downgrade(cfg, "base")
     command.upgrade(cfg, "head")

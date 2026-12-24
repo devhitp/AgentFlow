@@ -14,6 +14,8 @@ from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.db.session import DatabaseManager
+from app.embeddings import EmbeddingProvider, build_embedding_provider
+from app.knowledge.retrieval import VectorRetrievalRepository
 from app.providers import ModelProvider, OllamaClient, OllamaProvider
 from app.tools import ToolExecutor, ToolRegistry, create_default_registry
 
@@ -38,6 +40,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings: Settings = app.state.settings
     db_manager: DatabaseManager = app.state.db
     providers: dict[str, ModelProvider] = app.state.providers
+    embedding_provider: EmbeddingProvider = app.state.embedding_provider
     logger.info(
         "Starting %s v%s (environment=%s, debug=%s)",
         settings.app_name,
@@ -50,6 +53,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         for provider in providers.values():
             await provider.close()
+        await embedding_provider.close()
         await db_manager.dispose()
         logger.info("Shutting down %s", settings.app_name)
 
@@ -59,6 +63,8 @@ def create_app(
     *,
     providers: dict[str, ModelProvider] | None = None,
     tool_registry: ToolRegistry | None = None,
+    embedding_provider: EmbeddingProvider | None = None,
+    vector_repository: VectorRetrievalRepository | None = None,
 ) -> FastAPI:
     """Create and configure a FastAPI application instance."""
     resolved_settings = settings or get_settings()
@@ -70,6 +76,11 @@ def create_app(
         default_timeout_seconds=resolved_settings.tool_default_timeout_seconds,
         max_argument_bytes=resolved_settings.tool_max_argument_bytes,
         max_output_bytes=resolved_settings.tool_max_output_bytes,
+    )
+    resolved_embedding_provider = (
+        embedding_provider
+        if embedding_provider is not None
+        else build_embedding_provider(resolved_settings)
     )
 
     app = FastAPI(
@@ -83,6 +94,8 @@ def create_app(
     app.state.providers = (
         providers if providers is not None else _build_providers(resolved_settings)
     )
+    app.state.embedding_provider = resolved_embedding_provider
+    app.state.vector_repository = vector_repository
     app.state.tool_registry = resolved_registry
     app.state.tool_executor = tool_executor
 

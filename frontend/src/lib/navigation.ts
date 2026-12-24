@@ -67,8 +67,7 @@ export const NAVIGATION_SECTIONS: NavSection[] = [
         label: "Knowledge Base",
         href: "/knowledge",
         icon: "database",
-        status: "planned",
-        plannedSprint: "S8",
+        status: "active",
       },
       {
         id: "settings",
