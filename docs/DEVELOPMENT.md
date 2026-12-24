@@ -39,7 +39,7 @@ Changing `AGENTFLOW_OLLAMA_EMBEDDING_MODEL` or `AGENTFLOW_EMBEDDING_DIMENSIONS` 
 # Backend (from backend/)
 .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-alembic upgrade head          # Applies 0001 -> 0002 -> 0003 -> 0004 -> 0005 -> 0006 -> 0007
+alembic upgrade head          # Applies 0001 -> 0002 -> 0003 -> 0004 -> 0005 -> 0006 -> 0007 -> 0008
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 
 # Background Worker (separate terminal, from backend/) — REQUIRED for queued workflows
@@ -88,5 +88,13 @@ npm run build
 To run backend tests against PostgreSQL instead of the isolated SQLite fallback:
 ```powershell
 $env:AGENTFLOW_TEST_DATABASE_URL="postgresql+asyncpg://agentflow_user:<pw>@127.0.0.1:5432/agentflow_test"
-pytest -v
+pytest -v -m postgres   # Live PostgreSQL integration suite (never skips when PG URL is set)
+pytest -v               # Full suite including live PostgreSQL tests
 ```
+
+### Observability & Admin Operations
+
+- Set `AGENTFLOW_LOG_FORMAT=json` for structured single-line JSON logs (automatic when `AGENTFLOW_ENVIRONMENT=production`).
+- Grant global `/api/v1/operations/{queue,workers,metrics}` access via `users.is_admin=true` or `AGENTFLOW_ADMIN_EMAILS=ops@example.com`. Leave empty for fail-closed default.
+- Check liveness via `GET /health` (or `/api/v1/health`) and dependency readiness via `GET /ready` (or `/api/v1/ready`).
+- View operational analytics and recent events in the frontend at `http://localhost:3000/operations`.

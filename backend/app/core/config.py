@@ -49,6 +49,16 @@ class Settings(BaseSettings):
     database_echo: bool = False
     database_pool_size: int = Field(default=5, ge=1, le=100)
     database_max_overflow: int = Field(default=10, ge=0, le=100)
+    database_pool_timeout_seconds: float = Field(default=30.0, ge=1.0, le=120.0)
+    database_pool_recycle_seconds: int = Field(default=1800, ge=60, le=86400)
+    database_connect_timeout_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
+
+    # Observability, Readiness & Admin Authorization (Sprint 9)
+    log_format: Literal["console", "json"] | None = None
+    event_retention_days: int = Field(default=30, ge=1, le=365)
+    worker_stale_after_seconds: float = Field(default=45.0, ge=5.0, le=600.0)
+    require_pgvector_for_readiness: bool = False
+    admin_emails: Annotated[list[str], NoDecode] = Field(default_factory=list)
 
     # Authentication (JWT)
     jwt_secret_key: SecretStr = Field(
@@ -134,6 +144,36 @@ class Settings(BaseSettings):
                 return [str(item).strip() for item in parsed if str(item).strip()]
             return [origin.strip() for origin in raw.split(",") if origin.strip()]
         raise ValueError("AGENTFLOW_CORS_ORIGINS must be a list or comma-separated string")
+
+    @field_validator("admin_emails", mode="before")
+    @classmethod
+    def parse_admin_emails(cls, value: object) -> list[str]:
+        if value is None or value == "":
+            return []
+        if isinstance(value, list):
+            return [str(item).strip().lower() for item in value if str(item).strip()]
+        if isinstance(value, str):
+            raw = value.strip()
+            if raw.startswith("["):
+                parsed = json.loads(raw)
+                if not isinstance(parsed, list):
+                    raise ValueError("AGENTFLOW_ADMIN_EMAILS JSON value must be a list of strings")
+                return [str(item).strip().lower() for item in parsed if str(item).strip()]
+            return [email.strip().lower() for email in raw.split(",") if email.strip()]
+        raise ValueError("AGENTFLOW_ADMIN_EMAILS must be a list or comma-separated string")
+
+    @field_validator("log_format", mode="before")
+    @classmethod
+    def normalize_log_format(cls, value: object) -> object:
+        if isinstance(value, str):
+            cleaned = value.strip().lower()
+            return cleaned or None
+        return value
+
+    def resolved_log_format(self) -> Literal["console", "json"]:
+        if self.log_format is not None:
+            return self.log_format
+        return "json" if self.environment == "production" else "console"
 
     @field_validator("environment", mode="before")
     @classmethod

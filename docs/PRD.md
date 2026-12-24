@@ -56,7 +56,17 @@ AgentFlow is an AI Agent Management and Orchestration Platform for developers an
 - **FR-8.6:** Cooperative cancellation across `queued`, `awaiting_approval`, and `running` (`cancel_requested`) executions.
 - **FR-8.7:** Frontend `/approvals` inbox, `Approval` node in the visual editor, status polling, and cancel/review controls.
 
-## 3. Planned Capabilities (Sprint 9–11)
+### Sprint 9 — PostgreSQL Production Hardening & Observability
+- **FR-9.1:** Environment-driven PostgreSQL connection pooling (`pool_pre_ping`, sizing, recycle, checkout & connect timeouts) and runtime schema/`pgvector` checks.
+- **FR-9.2:** Structured JSON/console logging with validated `X-Request-ID` correlation propagation across API requests and worker jobs, plus credential/prompt/response redaction.
+- **FR-9.3:** Persisted bounded execution lifecycle events (`workflow_execution_events`) with retention cleanup and owner-scoped timeline queries.
+- **FR-9.4:** Persistent worker heartbeats (`worker_heartbeats`) with stale worker detection.
+- **FR-9.5:** Separated liveness (`/health`, `/api/v1/health`) and readiness (`/ready`, `/api/v1/ready`) endpoints where provider/worker outages degrade without marking the API unready.
+- **FR-9.6:** Bounded-cardinality operational metrics (JSON + Prometheus exposition format) and fail-closed admin authorization (`users.is_admin` or `AGENTFLOW_ADMIN_EMAILS`).
+- **FR-9.7:** Frontend `/operations` dashboard for readiness, owner-scoped execution analytics, events, failures, and admin-only global queue/worker telemetry.
+- **FR-9.8:** Separately selectable `@pytest.mark.postgres` live PostgreSQL integration suite (execution currently pending/blocked without local PostgreSQL).
+
+## 3. Planned Capabilities (Sprint 10–11)
 - Evaluation datasets & regression suite, auth hardening (refresh-token rotation, workspaces, RBAC), SSE streaming traces, and Docker packaging.
 
 ## 4. Non-Functional & Security Requirements

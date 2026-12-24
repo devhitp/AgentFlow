@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.core.metrics import MetricsRegistry
 from app.db.session import DatabaseManager
 from app.embeddings.base import EmbeddingProvider
 from app.knowledge.ingestion import DocumentIngestionPipeline, IngestionConfig
@@ -27,6 +28,7 @@ from app.services.auth import AuthService
 from app.services.execution import AgentExecutionService, ExecutionLimits
 from app.services.knowledge_service import KnowledgeService
 from app.services.memory_service import MemoryService
+from app.services.operations_service import OperationsService
 from app.services.tools import ToolBindingService
 from app.services.workflow_definition import WorkflowDefinitionService
 from app.services.workflow_execution import WorkflowExecutionService, WorkflowRunLimits
@@ -260,6 +262,28 @@ def get_approval_service(
     return ApprovalService(session=session, retry_policy=retry_policy)
 
 
+def get_operations_service(
+    request: Request,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
+) -> OperationsService:
+    db_manager: DatabaseManager = request.app.state.db
+    metrics: MetricsRegistry = getattr(request.app.state, "metrics", None) or MetricsRegistry()
+    return OperationsService(
+        session=session,
+        db_manager=db_manager,
+        metrics=metrics,
+        stale_after_seconds=settings.worker_stale_after_seconds,
+    )
+
+
+def is_admin_user(user: User, settings: Settings) -> bool:
+    """Explicit fail-closed check: DB is_admin flag or configured AGENTFLOW_ADMIN_EMAILS."""
+    if getattr(user, "is_admin", False):
+        return True
+    return user.email.lower() in settings.admin_emails
+
+
 async def get_current_user(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)],
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
@@ -291,5 +315,22 @@ WorkflowExecutionServiceDep = Annotated[
     WorkflowExecutionService, Depends(get_workflow_execution_service)
 ]
 ApprovalServiceDep = Annotated[ApprovalService, Depends(get_approval_service)]
+OperationsServiceDep = Annotated[OperationsService, Depends(get_operations_service)]
 OllamaProviderDep = Annotated[ModelProvider, Depends(get_ollama_provider)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+async def require_admin_user(
+    current_user: CurrentUser,
+    settings: AppSettingsDep,
+) -> User:
+    if not is_admin_user(current_user, settings):
+        raise AppError(
+            "Administrator privileges are required.",
+            code="admin_required",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+    return current_user
+
+
+CurrentAdminUser = Annotated[User, Depends(require_admin_user)]

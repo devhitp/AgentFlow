@@ -12,10 +12,12 @@ from app.models.langgraph_checkpoint import LangGraphCheckpoint, LangGraphCheckp
 from app.models.tool_binding import AgentToolBinding
 from app.models.tool_call import AgentExecutionToolCall
 from app.models.user import User
+from app.models.worker_heartbeat import WorkerHeartbeat
 from app.models.workflow import Workflow
 from app.models.workflow_edge import WorkflowEdge
 from app.models.workflow_execution import WorkflowExecution
 from app.models.workflow_execution_approval import WorkflowExecutionApproval
+from app.models.workflow_execution_event import WorkflowExecutionEvent
 from app.models.workflow_execution_job import WorkflowExecutionJob
 from app.models.workflow_node import WorkflowNode
 from app.models.workflow_step import WorkflowStep
@@ -34,10 +36,12 @@ __all__ = [
     "LangGraphCheckpoint",
     "LangGraphCheckpointWrite",
     "User",
+    "WorkerHeartbeat",
     "Workflow",
     "WorkflowEdge",
     "WorkflowExecution",
     "WorkflowExecutionApproval",
+    "WorkflowExecutionEvent",
     "WorkflowExecutionJob",
     "WorkflowNode",
     "WorkflowStep",

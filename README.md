@@ -8,7 +8,7 @@ AgentFlow is an AI engineering platform for creating, configuring, executing, mo
 
 ## Current Development Status
 
-**Sprint 8 — Durable Execution & Human-in-the-Loop (Implemented)**
+**Sprint 9 — PostgreSQL Production Hardening & Observability (Implemented; Live PG Verification Pending)**
 
 - **Sprint 0:** Monorepo (`frontend/`, `backend/`, `docs/`), FastAPI factory, `GET /health`, Next.js App Router + Tailwind + shadcn/ui shell.
 - **Sprint 1:** SQLAlchemy 2.x async (`asyncpg`), Alembic (`0001_create_users_table`), `User` model, Argon2id hashing, PyJWT access tokens, `/api/v1/auth/*`.
@@ -18,19 +18,20 @@ AgentFlow is an AI engineering platform for creating, configuring, executing, mo
 - **Sprint 5:** Real `LangGraph` `StateGraph` orchestration engine (`backend/app/workflows/`), safe DAG validation, conditional routing DSL, prompt templates, step-by-step persistence (`0005`), `/workflows` UI.
 - **Sprint 6:** Embedding provider abstraction (`POST /api/embed`), PostgreSQL + `pgvector` schema & HNSW index (`0006`), safe PDF/TXT/Markdown extraction & chunking, explicit persistent agent memory, RAG source citations.
 - **Sprint 7:** Production visual workflow builder (`@xyflow/react`) with custom nodes, lossless bidirectional serialization, DAG pre-validation, bounded undo/redo, and visual execution trace (`0e57358`).
-- **Sprint 8:**
-  - Asynchronous workflow submission (`POST /api/v1/workflows/{id}/run` returns **`202 Accepted`** with `checkpoint_thread_id` and `Idempotency-Key` support) backed by an atomic execution + queue job transaction.
-  - Database-backed durable queue (`workflow_execution_jobs`) with PostgreSQL `SELECT ... FOR UPDATE SKIP LOCKED` claiming, worker leases, heartbeats, expired-lease crash recovery, bounded exponential backoff, and non-retryable error classification.
-  - Independent background worker process (`python -m app.worker`) supporting concurrency limits, periodic lease renewal, graceful `SIGINT`/`SIGTERM` shutdown, and `--once` execution.
-  - Persistent SQLAlchemy-backed LangGraph checkpointer (`AsyncSQLAlchemyCheckpointSaver`) storing serialized checkpoints & pending writes (`langgraph_checkpoints`, `langgraph_checkpoint_writes`) scoped strictly by execution `thread_id`.
-  - First-class `approval` node powered by real LangGraph `interrupt()` / `Command(resume=...)`, persisting `workflow_execution_approvals` and releasing the worker slot while awaiting human review.
-  - Cooperative cancellation (`POST /api/v1/workflow-executions/{id}/cancel`) across `queued`, `awaiting_approval`, and `running` (`cancel_requested`) executions.
-  - Frontend updates: `Approval` node in the visual editor palette & inspector, `/approvals` inbox with confirmation dialogs, execution status polling, and cancel/review controls.
+- **Sprint 8:** Async `202 Accepted` enqueue with `Idempotency-Key`, DB-backed durable queue (`workflow_execution_jobs`), independent worker (`python -m app.worker`), `AsyncSQLAlchemyCheckpointSaver`, `approval` interrupt/resume, cooperative cancel, `/approvals` inbox (`0007`, `3658099`).
+- **Sprint 9:**
+  - Hardened `DatabaseManager` pooling (`pool_pre_ping`, `pool_size`, `max_overflow`, `pool_timeout`, `pool_recycle`, PostgreSQL `connect_args` timeout) plus `ping()`, `check_schema()`, `check_pgvector()`, and `pool_status()`.
+  - Structured JSON/console logging (`backend/app/core/logging.py`) with `ContextVar` correlation IDs (`request_id`, `execution_id`, `workflow_id`, `job_id`, `worker_id`, `agent_id`, `user_id`), sensitive-data redaction, and `RequestContextMiddleware` validating/returning `X-Request-ID`.
+  - Bounded-cardinality `MetricsRegistry` exposing JSON and Prometheus exposition format (`/api/v1/operations/metrics?format=prometheus`, admin-only, zero unbounded ID labels).
+  - Separated liveness (`/health`, `/api/v1/health`) from readiness (`/ready`, `/api/v1/ready`); Ollama or worker outages report `degraded` without failing API readiness.
+  - Persistent `workflow_execution_events`, `worker_heartbeats`, and `users.is_admin` (`0008_add_observability_tables`) with retention cleanup and fail-closed admin authorization (`is_admin` or `AGENTFLOW_ADMIN_EMAILS`).
+  - Frontend `/operations` dashboard polling `/api/ready` and `/api/operations/overview` with owner-scoped analytics, recent events, failures, and admin-only worker/global queue views.
+  - Dedicated `@pytest.mark.postgres` integration suite (`backend/tests/test_postgres_integration.py`) covering live migrations, concurrent `FOR UPDATE SKIP LOCKED`, checkpoint restart recovery, approval concurrency, and `pgvector` cosine retrieval.
 
 > **Worker requirement:** Queued workflow executions require running the independent worker process alongside the API:
 > `cd backend && python -m app.worker`
 
-> **PostgreSQL & SQLite notes:** Offline PostgreSQL DDL is verified for `0001`–`0007`; live PostgreSQL verification (including concurrent `FOR UPDATE SKIP LOCKED` claims, `pgvector` HNSW search, and PostgreSQL checkpoint persistence) remains pending because PostgreSQL is not installed locally. SQLite is supported for local development and deterministic tests only.
+> **Production readiness notice:** Offline PostgreSQL DDL is verified for `0001`–`0008`, and unit/API tests pass on isolated SQLite. However, **live PostgreSQL verification remains pending/blocked** because PostgreSQL (and `pgvector`) is not installed locally. Do not treat SQLite tests as proof of PostgreSQL locking, `pgvector` HNSW search, or production readiness.
 
 ## Technology Stack
 

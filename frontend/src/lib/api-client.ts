@@ -30,6 +30,7 @@ import type {
   MemoryListResponse,
   MemoryType,
 } from "@/types/knowledge";
+import type { OperationsOverview, ReadinessResponse } from "@/types/operations";
 import type {
   ApprovalListResponse,
   ApprovalRequest,
@@ -343,6 +344,16 @@ export const approvalsApi = {
         body: JSON.stringify(comment ? { comment } : {}),
       }
     );
+  },
+};
+
+export const operationsApi = {
+  readiness(): Promise<ReadinessResponse> {
+    return apiRequest<ReadinessResponse>("/api/ready", { method: "GET" });
+  },
+
+  overview(): Promise<OperationsOverview> {
+    return apiRequest<OperationsOverview>("/api/operations/overview", { method: "GET" });
   },
 };
 

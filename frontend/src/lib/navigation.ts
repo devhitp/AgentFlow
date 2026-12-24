@@ -48,12 +48,11 @@ export const NAVIGATION_SECTIONS: NavSection[] = [
     label: "Observability",
     items: [
       {
-        id: "runs",
-        label: "Runs & Traces",
-        href: "/runs",
+        id: "operations",
+        label: "Operations",
+        href: "/operations",
         icon: "activity",
-        status: "planned",
-        plannedSprint: "S6",
+        status: "active",
       },
       {
         id: "evaluations",

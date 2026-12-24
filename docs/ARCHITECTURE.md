@@ -163,3 +163,39 @@
 | `GET` | `/api/v1/approvals/{approval_id}` | `200` | Single owned approval (`404` cross-user) |
 | `POST` | `/api/v1/approvals/{approval_id}/approve` | `200` | Idempotent approve + atomic resume job enqueue |
 | `POST` | `/api/v1/approvals/{approval_id}/reject` | `200` | Idempotent reject + terminate workflow execution |
+
+## 10. PostgreSQL Hardening & Observability (Sprint 9)
+
+### Database Pool & Health (`backend/app/db/session.py`)
+- Single `DatabaseManager` per API/worker process with `pool_pre_ping=True`.
+- PostgreSQL-specific `pool_size`, `max_overflow`, `pool_timeout`, `pool_recycle`, and `asyncpg` `connect_args={"timeout": ...}`.
+- Runtime checks: `ping()`, `check_schema()` (validating `REQUIRED_TABLES`), `check_pgvector()` (`pg_extension` check), and sanitized `pool_status()`.
+
+### Structured Logging, Correlation & Metrics
+- `backend/app/core/logging.py`: `ContextVar` correlation IDs (`request_id`, `execution_id`, `workflow_id`, `job_id`, `worker_id`, `agent_id`, `user_id`), `JsonLogFormatter` (auto-selected in `production`), `ConsoleLogFormatter`, credential/URL/prompt redaction, and idempotent handler setup.
+- `backend/app/core/middleware.py`: `RequestContextMiddleware` validates incoming `X-Request-ID` (`^[a-zA-Z0-9_-]{8,128}$`) or generates a UUID hex, echoes it on every response, records API latency/status metrics, and suppresses noisy 2xx health/readiness logs.
+- `backend/app/core/metrics.py`: Thread-safe `MetricsRegistry` with strictly bounded labels (HTTP method, status class, provider name — never user/workflow/execution IDs).
+
+### Observability Schema (Migration `0008_add_observability_tables`)
+- `users.is_admin` (`Boolean`, default `false`).
+- `workflow_execution_events`: UUID PK, `execution_id`, `workflow_id`, `owner_id`, nullable `job_id`, checked `event_type` (16 lifecycle events), `correlation_id`, bounded/sanitized `metadata_json` (max 2048 bytes), `created_at`, composite indexes for execution/owner/type queries.
+- `worker_heartbeats`: `worker_id` PK, `status` (`starting`/`idle`/`busy`/`draining`/`stopped`), `current_job_id`, `current_execution_id`, `processed_jobs`, `failed_jobs`, `concurrency`, `started_at`, `last_heartbeat_at`, `stopped_at`.
+
+### Authorization Model & Sprint 9 Endpoints
+- Global telemetry requires `CurrentAdminUser` (fail-closed: `user.is_admin == True` OR `user.email.lower()` in `AGENTFLOW_ADMIN_EMAILS`). Default empty allowlist denies global access with `403`.
+- Cross-user execution event reads return uniform `404`.
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| `GET` | `/health`, `/api/v1/health` | Public | Fast process liveness check |
+| `GET` | `/ready`, `/api/v1/ready` | Public | DB/schema/pgvector/worker/Ollama readiness (`503` if DB/schema down; provider/worker degrade only) |
+| `GET` | `/api/v1/workflow-executions/{id}/events` | Bearer (owner) | Paginated ordered lifecycle events (`404` cross-user) |
+| `GET` | `/api/v1/operations/overview` | Bearer | Owner-scoped analytics, queue, events, failures (+ global queue/workers if admin) |
+| `GET` | `/api/v1/operations/queue` | Admin (`403`) | Global queue summary |
+| `GET` | `/api/v1/operations/workers` | Admin (`403`) | Worker heartbeats with stale detection |
+| `GET` | `/api/v1/operations/events` | Bearer / Admin | Owner events by default; `?scope=global` requires admin |
+| `GET` | `/api/v1/operations/metrics` | Admin (`403`) | JSON snapshot or `?format=prometheus` text |
+
+### Verification Boundary
+- Unit/API tests and offline PostgreSQL DDL cover `0001`–`0008`.
+- Live PostgreSQL verification (`backend/tests/test_postgres_integration.py`, `@pytest.mark.postgres`) remains **pending/blocked** until executed against a running PostgreSQL + `pgvector` instance.

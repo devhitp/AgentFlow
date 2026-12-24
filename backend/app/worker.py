@@ -18,7 +18,7 @@ import uuid
 from contextlib import suppress
 
 from app.core.config import Settings, get_settings
-from app.core.logging import configure_logging
+from app.core.logging import configure_logging, log_context
 from app.db.session import DatabaseManager
 from app.embeddings import EmbeddingProvider, build_embedding_provider
 from app.knowledge.ingestion import DocumentIngestionPipeline, IngestionConfig
@@ -33,6 +33,7 @@ from app.services.agent import AgentService
 from app.services.execution import AgentExecutionService, ExecutionLimits
 from app.services.knowledge_service import KnowledgeService
 from app.services.memory_service import MemoryService
+from app.services.operations_service import WorkerHeartbeatService
 from app.services.tools import ToolBindingService
 from app.services.workflow_definition import WorkflowDefinitionService
 from app.services.workflow_execution import WorkflowExecutionService, WorkflowRunLimits
@@ -211,33 +212,84 @@ class WorkflowWorker:
                 if not renewed:
                     return
 
+    async def _beat(
+        self,
+        *,
+        status: str,
+        current_job_id: uuid.UUID | None = None,
+        current_execution_id: uuid.UUID | None = None,
+        inc_processed: int = 0,
+        inc_failed: int = 0,
+    ) -> None:
+        try:
+            async with self._db.session_factory() as hb_session:
+                await WorkerHeartbeatService(hb_session).beat(
+                    worker_id=self.worker_id,
+                    status=status,  # type: ignore[arg-type]
+                    current_job_id=current_job_id,
+                    current_execution_id=current_execution_id,
+                    inc_processed=inc_processed,
+                    inc_failed=inc_failed,
+                )
+        except Exception:
+            logger.debug("Worker heartbeat update failed", exc_info=True)
+
     async def _execute_claimed_job(self, job_id: uuid.UUID) -> None:
         done_event = asyncio.Event()
         hb_task = asyncio.create_task(self._heartbeat_loop(job_id, done_event))
+        failed = False
+        exec_id: uuid.UUID | None = None
         try:
             async with self._db.session_factory() as session:
                 job = await session.get(WorkflowExecutionJob, job_id)
                 if job is None:
                     return
-                service = self._build_execution_service(session)
-                await service.execute_job(job=job, worker_id=self.worker_id)
+                exec_id = job.workflow_execution_id
+                await self._beat(
+                    status="busy",
+                    current_job_id=job_id,
+                    current_execution_id=exec_id,
+                )
+                with log_context(
+                    worker_id=self.worker_id,
+                    job_id=job_id,
+                    execution_id=exec_id,
+                    user_id=job.owner_id,
+                ):
+                    service = self._build_execution_service(session)
+                    await service.execute_job(job=job, worker_id=self.worker_id)
+        except Exception:
+            failed = True
+            raise
         finally:
             done_event.set()
             hb_task.cancel()
             with suppress(asyncio.CancelledError):
                 await hb_task
+            await self._beat(
+                status="idle",
+                inc_processed=0 if failed else 1,
+                inc_failed=1 if failed else 0,
+            )
 
     async def run_once(self) -> bool:
         """Recover expired leases and claim+execute at most one available job."""
+        async with self._db.session_factory() as hb_session:
+            await WorkerHeartbeatService(hb_session).register_worker(
+                worker_id=self.worker_id,
+                concurrency=self._concurrency,
+            )
         async with self._db.session_factory() as session:
             queue = WorkflowJobQueue(session, policy=self._retry_policy)
             await queue.recover_expired_leases()
             job = await queue.claim_next_job(worker_id=self.worker_id)
             if job is None:
+                await self._beat(status="stopped")
                 return False
             job_id = job.id
 
         await self._execute_claimed_job(job_id)
+        await self._beat(status="stopped")
         return True
 
     async def run_forever(self) -> None:
@@ -248,6 +300,11 @@ class WorkflowWorker:
             self._concurrency,
             self._poll_interval,
         )
+        async with self._db.session_factory() as hb_session:
+            await WorkerHeartbeatService(hb_session).register_worker(
+                worker_id=self.worker_id,
+                concurrency=self._concurrency,
+            )
         try:
             while not self._stop_event.is_set():
                 async with self._db.session_factory() as session:
@@ -259,6 +316,7 @@ class WorkflowWorker:
                             requeued,
                             failed,
                         )
+                await self._beat(status="busy" if self._active_tasks else "idle")
 
                 await self._semaphore.acquire()
                 try:
@@ -297,6 +355,8 @@ class WorkflowWorker:
             await self.close()
 
     async def close(self) -> None:
+        with suppress(Exception):
+            await self._beat(status="stopped")
         if self._owns_providers:
             for provider in self._providers.values():
                 await provider.close()
@@ -318,7 +378,7 @@ async def _main() -> None:
     args = parser.parse_args()
 
     settings = get_settings()
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, log_format=settings.resolved_log_format())
     worker = WorkflowWorker(
         settings=settings,
         worker_id=args.worker_id,

@@ -13,6 +13,7 @@ from langgraph.types import interrupt
 from app.core.errors import AppError
 from app.models.workflow_execution import WorkflowExecution
 from app.services.execution import AgentExecutionService
+from app.workflows.events import ExecutionEventRecorder
 from app.workflows.persistence import WorkflowPersistenceService
 from app.workflows.routing import TemplateValidationError, resolve_prompt_template
 from app.workflows.schemas import WorkflowNodeCreate
@@ -38,11 +39,13 @@ class WorkflowNodeExecutor:
         persistence: WorkflowPersistenceService,
         max_agent_steps: int,
         max_state_bytes: int,
+        event_recorder: ExecutionEventRecorder | None = None,
     ) -> None:
         self._owner_id = owner_id
         self._execution = execution
         self._agent_execution_service = agent_execution_service
         self._persistence = persistence
+        self._events = event_recorder
         self._max_agent_steps = max_agent_steps
         self._max_state_bytes = max_state_bytes
 
@@ -92,6 +95,15 @@ class WorkflowNodeExecutor:
             sequence_number=seq,
             input_json={"prompt": resolved_prompt},
         )
+        if self._events is not None:
+            await self._events.record(
+                execution_id=self._execution.id,
+                workflow_id=self._execution.workflow_id,
+                owner_id=self._owner_id,
+                event_type="node_started",
+                metadata={"node_key": node.key, "sequence_number": seq},
+                commit=True,
+            )
 
         try:
             agent_exec = await self._agent_execution_service.run_agent(
@@ -107,6 +119,19 @@ class WorkflowNodeExecutor:
                 error_message=exc.message,
                 duration_ms=duration_ms,
             )
+            if self._events is not None:
+                await self._events.record(
+                    execution_id=self._execution.id,
+                    workflow_id=self._execution.workflow_id,
+                    owner_id=self._owner_id,
+                    event_type="node_failed",
+                    metadata={
+                        "node_key": node.key,
+                        "error_code": exc.code,
+                        "duration_ms": duration_ms,
+                    },
+                    commit=True,
+                )
             raise
         except Exception:
             duration_ms = int((time.perf_counter() - started) * 1000)
@@ -154,6 +179,19 @@ class WorkflowNodeExecutor:
             },
             duration_ms=duration_ms,
         )
+        if self._events is not None:
+            await self._events.record(
+                execution_id=self._execution.id,
+                workflow_id=self._execution.workflow_id,
+                owner_id=self._owner_id,
+                event_type="node_completed",
+                metadata={
+                    "node_key": node.key,
+                    "duration_ms": duration_ms,
+                    "model_name": agent_exec.model_name,
+                },
+                commit=True,
+            )
 
         completed_nodes = [*state["completed_nodes"], node.key]
         step_results = [

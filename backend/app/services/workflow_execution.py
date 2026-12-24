@@ -31,6 +31,7 @@ from app.services.workflow_definition import (
     node_model_to_schema,
 )
 from app.workflows.compiler import LangGraphWorkflowCompiler
+from app.workflows.events import ExecutionEventRecorder
 from app.workflows.executor import WorkflowNodeExecutor
 from app.workflows.persistence import WorkflowPersistenceService
 from app.workflows.queue import RetryPolicyConfig, WorkflowJobQueue
@@ -81,6 +82,7 @@ class WorkflowExecutionService:
         self._compiler = compiler or LangGraphWorkflowCompiler()
         self._checkpointer = checkpointer
         self._persistence = WorkflowPersistenceService(session)
+        self._events = ExecutionEventRecorder(session)
         self._limits = limits or WorkflowRunLimits()
         self._retry_policy = retry_policy or RetryPolicyConfig(
             max_attempts=self._limits.max_attempts
@@ -147,11 +149,20 @@ class WorkflowExecutionService:
                 max_attempts=self._retry_policy.max_attempts,
                 commit=False,
             )
-            await self._queue.enqueue_job(
+            job = await self._queue.enqueue_job(
                 workflow_execution_id=execution.id,
                 owner_id=owner_id,
                 job_type="start",
                 max_attempts=self._retry_policy.max_attempts,
+                commit=False,
+            )
+            await self._events.record(
+                execution_id=execution.id,
+                workflow_id=workflow.id,
+                owner_id=owner_id,
+                job_id=job.id,
+                event_type="execution_queued",
+                metadata={"total_nodes": executable_node_count},
                 commit=False,
             )
             await self._session.commit()
@@ -228,6 +239,15 @@ class WorkflowExecutionService:
             return None
 
         await self._persistence.mark_running(execution, attempt_count=job_attempt)
+        await self._events.record(
+            execution_id=execution.id,
+            workflow_id=execution.workflow_id,
+            owner_id=execution.owner_id,
+            job_id=job_id,
+            event_type="execution_resumed" if job_type == "resume" else "execution_started",
+            metadata={"worker_id": worker_id, "attempt": job_attempt},
+            commit=True,
+        )
 
         try:
             workflow = await self._definition_service.get_workflow(
@@ -257,6 +277,15 @@ class WorkflowExecutionService:
                 error_message=exc.message,
                 duration_ms=0,
             )
+            await self._events.record(
+                execution_id=execution.id,
+                workflow_id=execution.workflow_id,
+                owner_id=execution.owner_id,
+                job_id=job_id,
+                event_type="execution_failed",
+                metadata={"error_code": exc.code, "stage": "validation"},
+                commit=True,
+            )
             await self._queue.fail_or_retry_job(
                 job_id=job_id,
                 worker_id=worker_id,
@@ -277,6 +306,7 @@ class WorkflowExecutionService:
             persistence=self._persistence,
             max_agent_steps=self._limits.max_agent_steps,
             max_state_bytes=self._limits.max_state_bytes,
+            event_recorder=self._events,
         )
         compiled_graph = self._compiler.compile(
             nodes=node_schemas,
@@ -349,7 +379,7 @@ class WorkflowExecutionService:
                 error_message=msg,
             )
             if requeued:
-                await self._mark_requeued(execution_id, "workflow_timeout", msg)
+                await self._mark_requeued(execution_id, "workflow_timeout", msg, job_id=job_id)
             else:
                 await self._persistence.mark_terminal_failure(
                     execution=execution,
@@ -357,6 +387,15 @@ class WorkflowExecutionService:
                     error_code="workflow_timeout",
                     error_message=msg,
                     duration_ms=duration_ms,
+                )
+                await self._events.record(
+                    execution_id=execution.id,
+                    workflow_id=execution.workflow_id,
+                    owner_id=execution.owner_id,
+                    job_id=job_id,
+                    event_type="execution_failed",
+                    metadata={"error_code": "workflow_timeout", "duration_ms": duration_ms},
+                    commit=True,
                 )
             return execution
         except GraphRecursionError:
@@ -369,6 +408,18 @@ class WorkflowExecutionService:
                 error_code="workflow_recursion_limit_exceeded",
                 error_message=msg,
                 duration_ms=duration_ms,
+            )
+            await self._events.record(
+                execution_id=execution.id,
+                workflow_id=execution.workflow_id,
+                owner_id=execution.owner_id,
+                job_id=job_id,
+                event_type="execution_failed",
+                metadata={
+                    "error_code": "workflow_recursion_limit_exceeded",
+                    "duration_ms": duration_ms,
+                },
+                commit=True,
             )
             await self._queue.fail_or_retry_job(
                 job_id=job_id,
@@ -387,6 +438,15 @@ class WorkflowExecutionService:
                 error_message=exc.message,
                 duration_ms=duration_ms,
             )
+            await self._events.record(
+                execution_id=execution.id,
+                workflow_id=execution.workflow_id,
+                owner_id=execution.owner_id,
+                job_id=job_id,
+                event_type="execution_failed",
+                metadata={"error_code": exc.code, "duration_ms": duration_ms},
+                commit=True,
+            )
             await self._queue.fail_or_retry_job(
                 job_id=job_id,
                 worker_id=worker_id,
@@ -404,7 +464,7 @@ class WorkflowExecutionService:
                 error_message=exc.message,
             )
             if requeued:
-                await self._mark_requeued(execution_id, exc.code, exc.message)
+                await self._mark_requeued(execution_id, exc.code, exc.message, job_id=job_id)
             else:
                 await self._persistence.mark_terminal_failure(
                     execution=execution,
@@ -412,6 +472,15 @@ class WorkflowExecutionService:
                     error_code=exc.code,
                     error_message=exc.message,
                     duration_ms=duration_ms,
+                )
+                await self._events.record(
+                    execution_id=execution.id,
+                    workflow_id=execution.workflow_id,
+                    owner_id=execution.owner_id,
+                    job_id=job_id,
+                    event_type="execution_failed",
+                    metadata={"error_code": exc.code, "duration_ms": duration_ms},
+                    commit=True,
                 )
             return execution
         except Exception:
@@ -425,7 +494,9 @@ class WorkflowExecutionService:
                 error_message=msg,
             )
             if requeued:
-                await self._mark_requeued(execution_id, "workflow_execution_error", msg)
+                await self._mark_requeued(
+                    execution_id, "workflow_execution_error", msg, job_id=job_id
+                )
             else:
                 await self._persistence.mark_terminal_failure(
                     execution=execution,
@@ -433,6 +504,18 @@ class WorkflowExecutionService:
                     error_code="workflow_execution_error",
                     error_message=msg,
                     duration_ms=duration_ms,
+                )
+                await self._events.record(
+                    execution_id=execution.id,
+                    workflow_id=execution.workflow_id,
+                    owner_id=execution.owner_id,
+                    job_id=job_id,
+                    event_type="execution_failed",
+                    metadata={
+                        "error_code": "workflow_execution_error",
+                        "duration_ms": duration_ms,
+                    },
+                    commit=True,
                 )
             return execution
 
@@ -447,6 +530,15 @@ class WorkflowExecutionService:
             await self._persistence.mark_awaiting_approval(
                 execution,
                 node_key=str(node_key or execution.current_node_key or ""),
+            )
+            await self._events.record(
+                execution_id=execution.id,
+                workflow_id=execution.workflow_id,
+                owner_id=execution.owner_id,
+                job_id=job_id,
+                event_type="approval_requested",
+                metadata={"node_key": str(node_key or "")},
+                commit=True,
             )
             await self._queue.complete_job(job_id=job_id, worker_id=worker_id)
             return execution
@@ -474,6 +566,15 @@ class WorkflowExecutionService:
             },
             duration_ms=duration_ms,
         )
+        await self._events.record(
+            execution_id=execution.id,
+            workflow_id=execution.workflow_id,
+            owner_id=execution.owner_id,
+            job_id=job_id,
+            event_type="execution_succeeded",
+            metadata={"duration_ms": duration_ms},
+            commit=True,
+        )
         await self._queue.complete_job(job_id=job_id, worker_id=worker_id)
         return execution
 
@@ -482,6 +583,8 @@ class WorkflowExecutionService:
         execution_id: UUID,
         error_code: str,
         error_message: str,
+        *,
+        job_id: UUID | None = None,
     ) -> None:
         refreshed = await self._session.get(WorkflowExecution, execution_id)
         if refreshed is None or refreshed.status in ("succeeded", "failed", "cancelled"):
@@ -490,6 +593,15 @@ class WorkflowExecutionService:
         refreshed.error_code = error_code[:64]
         refreshed.error_message = error_message.strip()[:500]
         refreshed.updated_at = datetime.now(UTC)
+        await self._events.record(
+            execution_id=refreshed.id,
+            workflow_id=refreshed.workflow_id,
+            owner_id=refreshed.owner_id,
+            job_id=job_id,
+            event_type="retry_scheduled",
+            metadata={"error_code": error_code[:64]},
+            commit=False,
+        )
         await self._session.commit()
 
     async def cancel_execution(
@@ -512,6 +624,7 @@ class WorkflowExecutionService:
             )
 
         now = datetime.now(UTC)
+        previous_status = execution.status
         execution.cancel_requested_at = now
         execution.updated_at = now
 
@@ -564,6 +677,18 @@ class WorkflowExecutionService:
             # Currently running: worker will transition cleanly at the next safe boundary.
             execution.status = "cancel_requested"
 
+        await self._events.record(
+            execution_id=execution.id,
+            workflow_id=execution.workflow_id,
+            owner_id=owner_id,
+            event_type=(
+                "execution_cancelled"
+                if execution.status == "cancelled"
+                else "cancellation_requested"
+            ),
+            metadata={"previous_status": previous_status},
+            commit=False,
+        )
         await self._session.commit()
         return await self.get_execution(owner_id=owner_id, execution_id=execution_id)
 

@@ -13,6 +13,7 @@ from app.core.errors import AppError
 from app.models.workflow import Workflow
 from app.models.workflow_execution import WorkflowExecution
 from app.models.workflow_execution_approval import ApprovalStatus, WorkflowExecutionApproval
+from app.workflows.events import ExecutionEventRecorder
 from app.workflows.persistence import WorkflowPersistenceService
 from app.workflows.queue import RetryPolicyConfig, WorkflowJobQueue
 
@@ -41,6 +42,7 @@ class ApprovalService:
         self._session = session
         self._queue = WorkflowJobQueue(session, policy=retry_policy)
         self._persistence = WorkflowPersistenceService(session)
+        self._events = ExecutionEventRecorder(session)
 
     async def _get_owned_approval(
         self, *, owner_id: UUID, approval_id: UUID
@@ -206,7 +208,7 @@ class ApprovalService:
         execution.paused_at = None
         execution.updated_at = now
 
-        await self._queue.enqueue_job(
+        job = await self._queue.enqueue_job(
             workflow_execution_id=execution.id,
             owner_id=owner_id,
             job_type="resume",
@@ -216,6 +218,15 @@ class ApprovalService:
                 "comment": comment,
             },
             max_attempts=execution.max_attempts,
+            commit=False,
+        )
+        await self._events.record(
+            execution_id=execution.id,
+            workflow_id=execution.workflow_id,
+            owner_id=owner_id,
+            job_id=job.id,
+            event_type="approval_decided",
+            metadata={"decision": "approved", "node_key": approval.node_key},
             commit=False,
         )
         await self._session.commit()
@@ -284,6 +295,14 @@ class ApprovalService:
             await self._queue.cancel_jobs_for_execution(
                 workflow_execution_id=execution.id,
                 reason=reason,
+                commit=False,
+            )
+            await self._events.record(
+                execution_id=execution.id,
+                workflow_id=execution.workflow_id,
+                owner_id=owner_id,
+                event_type="approval_decided",
+                metadata={"decision": "rejected", "node_key": approval.node_key},
                 commit=False,
             )
 

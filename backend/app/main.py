@@ -13,6 +13,8 @@ from app.api.router import api_router
 from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
+from app.core.metrics import MetricsRegistry
+from app.core.middleware import RequestContextMiddleware
 from app.db.session import DatabaseManager
 from app.embeddings import EmbeddingProvider, build_embedding_provider
 from app.knowledge.retrieval import VectorRetrievalRepository
@@ -68,7 +70,10 @@ def create_app(
 ) -> FastAPI:
     """Create and configure a FastAPI application instance."""
     resolved_settings = settings or get_settings()
-    configure_logging(resolved_settings.log_level)
+    configure_logging(
+        resolved_settings.log_level,
+        log_format=resolved_settings.resolved_log_format(),
+    )
 
     resolved_registry = tool_registry if tool_registry is not None else create_default_registry()
     tool_executor = ToolExecutor(
@@ -90,6 +95,7 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.settings = resolved_settings
+    app.state.metrics = MetricsRegistry()
     app.state.db = DatabaseManager(resolved_settings)
     app.state.providers = (
         providers if providers is not None else _build_providers(resolved_settings)
@@ -98,6 +104,8 @@ def create_app(
     app.state.vector_repository = vector_repository
     app.state.tool_registry = resolved_registry
     app.state.tool_executor = tool_executor
+
+    app.add_middleware(RequestContextMiddleware)
 
     if resolved_settings.cors_origins:
         app.add_middleware(
