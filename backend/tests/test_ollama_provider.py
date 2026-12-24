@@ -11,12 +11,15 @@ from pydantic import ValidationError
 from app.core.config import Settings
 from app.providers.base import (
     ChatGenerationRequest,
+    ChatMessage,
     ProviderModelNotFoundError,
     ProviderResponseError,
     ProviderTimeoutError,
+    ProviderToolsNotSupportedError,
     ProviderUnavailableError,
 )
 from app.providers.ollama import OllamaClient, OllamaProvider
+from app.tools.schemas import ToolCallRequest, ToolDefinition
 from tests.conftest import TEST_JWT_SECRET
 
 
@@ -243,3 +246,175 @@ def test_ollama_base_url_validation_rejects_unsafe_values() -> None:
     ):
         with pytest.raises(ValidationError):
             Settings(ollama_base_url=invalid_url, **base)
+
+
+async def test_ollama_tool_request_response_and_malformed_tool_calls() -> None:
+    captured_payloads: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_payloads.append(json.loads(request.content))
+        if len(captured_payloads) == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "model": "qwen2.5:3b",
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "function": {
+                                    "name": "calculator",
+                                    "arguments": {"expression": "8 * 9"},
+                                },
+                            }
+                        ],
+                    },
+                    "done": True,
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "model": "qwen2.5:3b",
+                "message": {
+                    "role": "assistant",
+                    "content": "I mentioned calculator in plain text, no call needed.",
+                },
+                "done": True,
+            },
+        )
+
+    tool_def = ToolDefinition(
+        name="calculator",
+        description="Evaluate math.",
+        input_schema={"type": "object", "properties": {"expression": {"type": "string"}}},
+        permission="read_only",
+        timeout_seconds=2.0,
+    )
+
+    provider = _make_provider(handler)
+    try:
+        r1 = await provider.generate_chat(
+            ChatGenerationRequest(
+                model="qwen2.5:3b",
+                temperature=0.0,
+                max_tokens=128,
+                messages=(
+                    ChatMessage(role="system", content="Use tools."),
+                    ChatMessage(role="user", content="8*9?"),
+                ),
+                tools=(tool_def,),
+            )
+        )
+        assert len(r1.tool_calls) == 1
+        assert r1.tool_calls[0].name == "calculator"
+        assert r1.tool_calls[0].arguments == {"expression": "8 * 9"}
+        assert captured_payloads[0]["tools"] == [
+            {
+                "type": "function",
+                "function": {
+                    "name": "calculator",
+                    "description": "Evaluate math.",
+                    "parameters": tool_def.input_schema,
+                },
+            }
+        ]
+
+        # Round 2 sends assistant tool_calls and tool message result back cleanly
+        r2 = await provider.generate_chat(
+            ChatGenerationRequest(
+                model="qwen2.5:3b",
+                temperature=0.0,
+                max_tokens=128,
+                messages=(
+                    ChatMessage(role="system", content="Use tools."),
+                    ChatMessage(role="user", content="8*9?"),
+                    ChatMessage(
+                        role="assistant",
+                        content="",
+                        tool_calls=(
+                            ToolCallRequest(
+                                call_id="call_1",
+                                name="calculator",
+                                arguments={"expression": "8 * 9"},
+                            ),
+                        ),
+                    ),
+                    ChatMessage(role="tool", tool_name="calculator", content='{"result":72}'),
+                ),
+                tools=(tool_def,),
+            )
+        )
+        assert r2.tool_calls == ()
+        assert "calculator" in r2.response
+        sent_roles = [m["role"] for m in captured_payloads[1]["messages"]]
+        assert sent_roles == ["system", "user", "assistant", "tool"]
+        assert captured_payloads[1]["messages"][3]["tool_name"] == "calculator"
+    finally:
+        await provider.close()
+
+    # Malformed tool-call arguments rejected cleanly
+    bad_args_provider = _make_provider(
+        lambda _req: httpx.Response(
+            200,
+            json={
+                "model": "qwen2.5:3b",
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{"function": {"name": "calculator", "arguments": "{not-json"}}],
+                },
+            },
+        )
+    )
+    try:
+        with pytest.raises(ProviderResponseError, match="malformed JSON"):
+            await bad_args_provider.generate_chat(
+                ChatGenerationRequest(model="qwen2.5:3b", system_prompt="s", user_message="u")
+            )
+    finally:
+        await bad_args_provider.close()
+
+    # Empty tool name rejected cleanly
+    empty_name_provider = _make_provider(
+        lambda _req: httpx.Response(
+            200,
+            json={
+                "model": "qwen2.5:3b",
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{"function": {"name": "   ", "arguments": {}}}],
+                },
+            },
+        )
+    )
+    try:
+        with pytest.raises(ProviderResponseError, match="empty name"):
+            await empty_name_provider.generate_chat(
+                ChatGenerationRequest(model="qwen2.5:3b", system_prompt="s", user_message="u")
+            )
+    finally:
+        await empty_name_provider.close()
+
+    # Model without tool-calling support returns actionable ProviderToolsNotSupportedError
+    unsupported_tools_provider = _make_provider(
+        lambda _req: httpx.Response(
+            400,
+            json={"error": "registry.ollama.ai/library/phi3:mini does not support tools"},
+        )
+    )
+    try:
+        with pytest.raises(ProviderToolsNotSupportedError):
+            await unsupported_tools_provider.generate_chat(
+                ChatGenerationRequest(
+                    model="phi3:mini",
+                    system_prompt="s",
+                    user_message="u",
+                    tools=(tool_def,),
+                )
+            )
+    finally:
+        await unsupported_tools_provider.close()

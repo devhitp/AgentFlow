@@ -13,6 +13,7 @@ import {
   Send,
   Trash2,
   User,
+  Wrench,
 } from "lucide-react";
 
 import { ExecutionHistoryPanel } from "@/components/agents/execution-history-panel";
@@ -22,7 +23,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Textarea } from "@/components/ui/textarea";
 import { ApiClientError, agentsApi, executionsApi, providersApi } from "@/lib/api-client";
 import type { Agent } from "@/types/agent";
-import type { InstalledModel, ProviderStatus } from "@/types/execution";
+import type { InstalledModel, ProviderStatus, ToolCallRecord } from "@/types/execution";
 
 interface PlaygroundMessage {
   id: string;
@@ -32,6 +33,8 @@ interface PlaygroundMessage {
   promptTokens?: number | null;
   completionTokens?: number | null;
   totalDurationMs?: number | null;
+  toolCalls?: ToolCallRecord[];
+  totalToolDurationMs?: number;
 }
 
 function modelMatchesInstalled(requested: string, models: InstalledModel[]): boolean {
@@ -46,6 +49,12 @@ function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return "—";
   if (ms < 1000) return `${ms} ms`;
   return `${(ms / 1000).toFixed(2)} s`;
+}
+
+function formatJson(value: unknown): string {
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "string") return value;
+  return JSON.stringify(value, null, 2);
 }
 
 interface AgentPlaygroundClientProps {
@@ -166,6 +175,8 @@ export function AgentPlaygroundClient({ agentId }: AgentPlaygroundClientProps) {
           promptTokens: result.prompt_tokens,
           completionTokens: result.completion_tokens,
           totalDurationMs: result.total_duration_ms,
+          toolCalls: result.tool_calls,
+          totalToolDurationMs: result.total_tool_duration_ms,
         },
       ]);
       setHistoryRefreshToken((n) => n + 1);
@@ -174,9 +185,7 @@ export function AgentPlaygroundClient({ agentId }: AgentPlaygroundClientProps) {
         router.push("/login");
         return;
       }
-      setRunError(
-        error instanceof ApiClientError ? error.message : "Failed to execute agent."
-      );
+      setRunError(error instanceof ApiClientError ? error.message : "Failed to execute agent.");
       setHistoryRefreshToken((n) => n + 1);
     } finally {
       setSending(false);
@@ -218,7 +227,9 @@ export function AgentPlaygroundClient({ agentId }: AgentPlaygroundClientProps) {
 
   const isConnected = providerStatus?.status === "connected";
   const isModelInstalled =
-    isConnected && installedModels !== null && modelMatchesInstalled(agent.model_name, installedModels);
+    isConnected &&
+    installedModels !== null &&
+    modelMatchesInstalled(agent.model_name, installedModels);
 
   return (
     <div className="space-y-6">
@@ -306,7 +317,7 @@ export function AgentPlaygroundClient({ agentId }: AgentPlaygroundClientProps) {
           <div>
             <CardTitle className="text-sm">Playground</CardTitle>
             <CardDescription>
-              Each prompt executes a single non-streaming request against your local model.
+              Executes against Ollama with your agent&apos;s explicitly enabled tools.
             </CardDescription>
           </div>
           {messages.length > 0 ? (
@@ -329,7 +340,7 @@ export function AgentPlaygroundClient({ agentId }: AgentPlaygroundClientProps) {
 
         <CardContent className="flex flex-col gap-4 pt-5">
           <div
-            className="min-h-[260px] max-h-[480px] space-y-4 overflow-y-auto rounded-md border border-border bg-muted/20 p-4"
+            className="min-h-[260px] max-h-[560px] space-y-4 overflow-y-auto rounded-md border border-border bg-muted/20 p-4"
             aria-live="polite"
           >
             {messages.length === 0 ? (
@@ -344,46 +355,137 @@ export function AgentPlaygroundClient({ agentId }: AgentPlaygroundClientProps) {
                 </p>
               </div>
             ) : (
-              messages.map((msg) => (
-                <div key={msg.id} className="space-y-1.5">
-                  <div className="flex items-center gap-2 text-[11px] font-medium text-muted-foreground">
-                    {msg.role === "user" ? (
-                      <>
-                        <User className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>You</span>
-                      </>
-                    ) : (
-                      <>
-                        <Bot className="h-3.5 w-3.5 text-accent-brand" aria-hidden="true" />
-                        <span className="text-foreground">{agent.name}</span>
-                        {msg.modelName ? (
-                          <span className="font-mono text-[10px]">({msg.modelName})</span>
-                        ) : null}
-                      </>
-                    )}
-                  </div>
-                  <div
-                    className={`whitespace-pre-wrap rounded-md border px-3.5 py-2.5 text-sm leading-relaxed ${
-                      msg.role === "user"
-                        ? "border-border bg-background text-foreground"
-                        : "border-accent-brand/20 bg-card text-foreground"
-                    }`}
-                  >
-                    {msg.content}
-                  </div>
-                  {msg.role === "assistant" ? (
-                    <div className="flex flex-wrap items-center gap-3 pl-1 font-mono text-[10px] text-muted-foreground">
-                      <span>duration: {formatDuration(msg.totalDurationMs)}</span>
-                      {msg.promptTokens !== null && msg.promptTokens !== undefined ? (
-                        <span>prompt: {msg.promptTokens} tok</span>
-                      ) : null}
-                      {msg.completionTokens !== null && msg.completionTokens !== undefined ? (
-                        <span>completion: {msg.completionTokens} tok</span>
+              messages.map((msg) => {
+                const toolCalls = msg.toolCalls ?? [];
+                return (
+                  <div key={msg.id} className="space-y-2.5">
+                    {msg.role === "assistant" && toolCalls.length > 0 ? (
+                      <div className="space-y-2 rounded-md border border-border bg-background/80 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium text-foreground">
+                          <span className="inline-flex items-center gap-1.5">
+                            <Wrench className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                            Execution Summary
+                          </span>
+                          <span className="font-mono text-[10px] text-muted-foreground">
+                            {toolCalls.length}{" "}
+                            {toolCalls.length === 1 ? "tool call" : "tool calls"} executed ·{" "}
+                            {formatDuration(msg.totalToolDurationMs)} tool time
+                          </span>
+                        </div>
+
+                        <div className="space-y-2">
+                          {toolCalls.map((call) => {
+                            const failed = call.status === "failed";
+                            return (
+                              <div
+                                key={call.id}
+                                className={`space-y-1.5 rounded-md border p-2.5 text-xs ${
+                                  failed
+                                    ? "border-red-500/30 bg-red-500/5"
+                                    : "border-border bg-muted/30"
+                                }`}
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-mono text-[10px] text-muted-foreground">
+                                      R{call.round_number}·#{call.sequence_number}
+                                    </span>
+                                    <span className="font-mono font-semibold text-foreground">
+                                      {call.tool_name}
+                                    </span>
+                                    <Badge
+                                      variant={failed ? "outline" : "accent"}
+                                      className={
+                                        failed
+                                          ? "border-red-500/30 bg-red-500/10 text-[10px] text-red-700 dark:text-red-300"
+                                          : "text-[10px]"
+                                      }
+                                    >
+                                      {failed ? "Failed" : "Succeeded"}
+                                    </Badge>
+                                  </div>
+                                  <span className="font-mono text-[10px] text-muted-foreground">
+                                    {formatDuration(call.duration_ms)}
+                                  </span>
+                                </div>
+
+                                <div className="grid gap-1.5 sm:grid-cols-2">
+                                  <div>
+                                    <p className="mb-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                                      Requested Arguments
+                                    </p>
+                                    <pre className="overflow-x-auto rounded border border-border bg-background px-2 py-1.5 font-mono text-[10px] text-foreground">
+                                      {formatJson(call.arguments)}
+                                    </pre>
+                                  </div>
+                                  <div>
+                                    <p className="mb-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                                      {failed ? "Error Output" : "Tool Result"}
+                                    </p>
+                                    <pre
+                                      className={`overflow-x-auto rounded border px-2 py-1.5 font-mono text-[10px] ${
+                                        failed
+                                          ? "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300"
+                                          : "border-border bg-background text-foreground"
+                                      }`}
+                                    >
+                                      {failed
+                                        ? `${call.error_code ?? "error"}: ${call.error_message ?? "Tool failed"}`
+                                        : formatJson(call.output)}
+                                    </pre>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : null}
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-2 text-[11px] font-medium text-muted-foreground">
+                        {msg.role === "user" ? (
+                          <>
+                            <User className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>You</span>
+                          </>
+                        ) : (
+                          <>
+                            <Bot className="h-3.5 w-3.5 text-accent-brand" aria-hidden="true" />
+                            <span className="text-foreground">{agent.name}</span>
+                            <Badge variant="outline" className="text-[10px]">
+                              Final response
+                            </Badge>
+                            {msg.modelName ? (
+                              <span className="font-mono text-[10px]">({msg.modelName})</span>
+                            ) : null}
+                          </>
+                        )}
+                      </div>
+                      <div
+                        className={`whitespace-pre-wrap rounded-md border px-3.5 py-2.5 text-sm leading-relaxed ${
+                          msg.role === "user"
+                            ? "border-border bg-background text-foreground"
+                            : "border-accent-brand/20 bg-card text-foreground"
+                        }`}
+                      >
+                        {msg.content}
+                      </div>
+                      {msg.role === "assistant" ? (
+                        <div className="flex flex-wrap items-center gap-3 pl-1 font-mono text-[10px] text-muted-foreground">
+                          <span>duration: {formatDuration(msg.totalDurationMs)}</span>
+                          {msg.promptTokens !== null && msg.promptTokens !== undefined ? (
+                            <span>prompt: {msg.promptTokens} tok</span>
+                          ) : null}
+                          {msg.completionTokens !== null && msg.completionTokens !== undefined ? (
+                            <span>completion: {msg.completionTokens} tok</span>
+                          ) : null}
+                        </div>
                       ) : null}
                     </div>
-                  ) : null}
-                </div>
-              ))
+                  </div>
+                );
+              })
             )}
 
             {sending ? (
@@ -420,7 +522,7 @@ export function AgentPlaygroundClient({ agentId }: AgentPlaygroundClientProps) {
               <p className="text-[11px] text-muted-foreground">
                 {!checkingRuntime && isConnected && !isModelInstalled
                   ? `Pull "${agent.model_name}" in Ollama locally to run this agent.`
-                  : "Responses are generated live by Ollama and saved to execution history."}
+                  : "Responses and tool calls are persisted to execution history."}
               </p>
               <Button type="submit" size="sm" disabled={sending || !agent.is_active}>
                 {sending ? (

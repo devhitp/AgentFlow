@@ -13,6 +13,11 @@ import type {
   InstalledModelsResponse,
   ProviderStatus,
 } from "@/types/execution";
+import type {
+  AgentToolsResponse,
+  ToolBindingUpdate,
+  ToolListResponse,
+} from "@/types/tool";
 
 export class ApiClientError extends Error {
   readonly status: number;
@@ -127,6 +132,25 @@ export const agentsApi = {
   delete(agentId: string): Promise<void> {
     return apiRequest<void>(`/api/agents/${encodeURIComponent(agentId)}`, {
       method: "DELETE",
+    });
+  },
+};
+
+export const toolsApi = {
+  list(): Promise<ToolListResponse> {
+    return apiRequest<ToolListResponse>("/api/tools", { method: "GET" });
+  },
+
+  getAgentTools(agentId: string): Promise<AgentToolsResponse> {
+    return apiRequest<AgentToolsResponse>(`/api/agents/${encodeURIComponent(agentId)}/tools`, {
+      method: "GET",
+    });
+  },
+
+  updateAgentTools(agentId: string, bindings: ToolBindingUpdate[]): Promise<AgentToolsResponse> {
+    return apiRequest<AgentToolsResponse>(`/api/agents/${encodeURIComponent(agentId)}/tools`, {
+      method: "PUT",
+      body: JSON.stringify({ bindings }),
     });
   },
 };

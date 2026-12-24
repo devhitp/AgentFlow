@@ -16,18 +16,24 @@ AgentFlow is an AI Agent Management and Orchestration Platform for developers an
 - `Agent` model (`0002_create_agents_table`), owner-scoped CRUD under `/api/v1/agents`, HttpOnly cookie BFF session bridge, `/login` and `/agents` pages.
 
 ### Sprint 3 — Local LLM Integration & Agent Execution
-- **FR-3.1:** Provider abstraction (`ModelProvider`) with Ollama native HTTP API implementation (`GET /api/version`, `GET /api/tags`, `POST /api/chat`).
-- **FR-3.2:** Dynamic connectivity status and installed-model discovery (no hardcoded model lists, no automatic downloads).
-- **FR-3.3:** Pre-flight verification (ownership, active status, supported provider, installed model availability).
-- **FR-3.4:** Single-turn non-streaming agent execution passing system prompt, user message, `temperature`, and `max_tokens` (`num_predict`).
-- **FR-3.5:** Persistent execution history (`agent_executions`) with status lifecycle (`pending` → `running` → `succeeded`/`failed`), token counts, and duration metrics.
-- **FR-3.6:** Authenticated Agent Playground (`/agents/[id]/playground`) displaying only real backend responses and paginated execution history.
+- Provider abstraction (`ModelProvider`) with Ollama native HTTP API (`GET /api/version`, `GET /api/tags`, `POST /api/chat`).
+- Persistent execution history (`agent_executions`) and authenticated Agent Playground (`/agents/[id]/playground`).
 
-## 3. Planned Capabilities (Sprint 4–11)
-- Tool registry and sandboxed execution, LangGraph multi-agent orchestration, Redis/Celery async workers, streaming traces, `pgvector` RAG memory, evaluations, auth hardening, and Docker packaging.
+### Sprint 4 — Tool Calling & Agent Execution Engine
+- **FR-4.1:** Explicit tool registry (`ToolRegistry`) with normalized `Tool` protocol and zero dynamic module imports.
+- **FR-4.2:** Safe read-only built-in tools: `calculator` (AST arithmetic without `eval`/`exec`) and `current_datetime` (UTC ISO-8601).
+- **FR-4.3:** Persistent per-agent tool permission bindings (`agent_tool_bindings`) with strict ownership checks; disabled tools are never sent to the model or executed.
+- **FR-4.4:** Ollama provider extension supporting `tools` definitions, strict `tool_calls` parsing, and `role="tool"` result messages.
+- **FR-4.5:** Bounded orchestration loop enforcing server-side round, call-count, timeout, argument-size, output-size, and context-size limits.
+- **FR-4.6:** Persistent tool-call audit records (`agent_execution_tool_calls`) linked to executions with round/sequence order, validated arguments, status, sanitized output/error, and duration.
+- **FR-4.7:** Frontend tool permission panel on `/agents/[id]`, distinct tool-call/result cards and execution summary in Playground, and expandable tool-call sequences in Execution History.
 
-## 4. Non-Functional Requirements
-- Strict ownership enforcement on agents and executions (uniform `404` on missing/cross-user IDs).
-- SSRF hardening: provider base URL configured exclusively via validated environment variables, `follow_redirects=False`, no user-supplied URLs.
-- Zero logging of prompts, model outputs, credentials, tokens, or internal provider URLs.
-- Bounded connection and read timeouts; clean shutdown disposal of shared HTTP clients.
+## 3. Planned Capabilities (Sprint 5–11)
+- Multi-agent LangGraph orchestration, Redis/Celery async workers, streaming traces, `pgvector` RAG memory, evaluations, auth hardening, and Docker packaging.
+
+## 4. Non-Functional & Security Requirements
+- Treat all model-generated tool names and arguments as untrusted input.
+- No shell execution, arbitrary Python execution, unrestricted filesystem access, or unrestricted HTTP tools.
+- Never silently fabricate tool-call results or execute malformed/unauthorized calls.
+- Never log raw prompts, model outputs, credentials, tokens, or sensitive tool payloads.
+- All browser sessions use `HttpOnly` cookies (never `localStorage`/`sessionStorage`).

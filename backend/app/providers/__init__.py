@@ -10,6 +10,7 @@ from app.providers.base import (
     ProviderResponseError,
     ProviderStatus,
     ProviderTimeoutError,
+    ProviderToolsNotSupportedError,
     ProviderUnavailableError,
 )
 from app.providers.ollama import OllamaClient, OllamaProvider
@@ -26,5 +27,6 @@ __all__ = [
     "ProviderResponseError",
     "ProviderStatus",
     "ProviderTimeoutError",
+    "ProviderToolsNotSupportedError",
     "ProviderUnavailableError",
 ]

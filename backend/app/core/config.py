@@ -66,6 +66,14 @@ class Settings(BaseSettings):
     ollama_connect_timeout_seconds: float = Field(default=5.0, ge=0.5, le=60.0)
     ollama_timeout_seconds: float = Field(default=120.0, ge=1.0, le=600.0)
 
+    # Tool Execution Safety Limits
+    tool_max_rounds: int = Field(default=5, ge=1, le=20)
+    tool_max_calls_per_execution: int = Field(default=10, ge=1, le=50)
+    tool_default_timeout_seconds: float = Field(default=5.0, ge=0.1, le=60.0)
+    tool_max_argument_bytes: int = Field(default=8192, ge=256, le=65536)
+    tool_max_output_bytes: int = Field(default=8192, ge=256, le=65536)
+    tool_max_context_bytes: int = Field(default=32768, ge=1024, le=262144)
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def parse_cors_origins(cls, value: object) -> list[str]:

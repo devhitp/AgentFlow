@@ -15,6 +15,7 @@ from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.db.session import DatabaseManager
 from app.providers import ModelProvider, OllamaClient, OllamaProvider
+from app.tools import ToolExecutor, ToolRegistry, create_default_registry
 
 logger = logging.getLogger(__name__)
 
@@ -57,10 +58,19 @@ def create_app(
     settings: Settings | None = None,
     *,
     providers: dict[str, ModelProvider] | None = None,
+    tool_registry: ToolRegistry | None = None,
 ) -> FastAPI:
     """Create and configure a FastAPI application instance."""
     resolved_settings = settings or get_settings()
     configure_logging(resolved_settings.log_level)
+
+    resolved_registry = tool_registry if tool_registry is not None else create_default_registry()
+    tool_executor = ToolExecutor(
+        resolved_registry,
+        default_timeout_seconds=resolved_settings.tool_default_timeout_seconds,
+        max_argument_bytes=resolved_settings.tool_max_argument_bytes,
+        max_output_bytes=resolved_settings.tool_max_output_bytes,
+    )
 
     app = FastAPI(
         title=resolved_settings.app_name,
@@ -73,6 +83,8 @@ def create_app(
     app.state.providers = (
         providers if providers is not None else _build_providers(resolved_settings)
     )
+    app.state.tool_registry = resolved_registry
+    app.state.tool_executor = tool_executor
 
     if resolved_settings.cors_origins:
         app.add_middleware(

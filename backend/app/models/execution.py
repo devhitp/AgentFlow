@@ -23,6 +23,7 @@ from app.db.base import Base
 
 if TYPE_CHECKING:
     from app.models.agent import Agent
+    from app.models.tool_call import AgentExecutionToolCall
 
 ExecutionStatus = Literal["pending", "running", "succeeded", "failed"]
 EXECUTION_STATUSES: tuple[str, ...] = ("pending", "running", "succeeded", "failed")
@@ -96,6 +97,11 @@ class AgentExecution(Base):
     )
 
     agent: Mapped[Agent] = relationship(back_populates="executions")
+    tool_calls: Mapped[list[AgentExecutionToolCall]] = relationship(
+        back_populates="execution",
+        cascade="all, delete-orphan",
+        order_by="AgentExecutionToolCall.sequence_number",
+    )
 
     def __repr__(self) -> str:
         return (

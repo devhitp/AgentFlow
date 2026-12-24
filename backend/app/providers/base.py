@@ -8,7 +8,10 @@ from typing import Literal, Protocol
 
 from fastapi import status
 
+from app.tools.schemas import ToolCallRequest, ToolDefinition
+
 ProviderHealthState = Literal["connected", "disconnected"]
+ChatRole = Literal["system", "user", "assistant", "tool"]
 
 
 class ProviderError(Exception):
@@ -60,6 +63,23 @@ class ProviderModelNotFoundError(ProviderError):
         )
 
 
+class ProviderToolsNotSupportedError(ProviderError):
+    """Raised when the configured model does not support native tool calling."""
+
+    def __init__(
+        self,
+        message: str = (
+            "The selected model does not support tool calling. "
+            "Disable tools for this agent or switch to a tool-capable model."
+        ),
+    ) -> None:
+        super().__init__(
+            message,
+            code="model_does_not_support_tools",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+
 class ProviderResponseError(ProviderError):
     """Raised when a provider returns an HTTP error or malformed payload."""
 
@@ -91,25 +111,50 @@ class InstalledModel:
 
 
 @dataclass(frozen=True, slots=True)
+class ChatMessage:
+    """Normalized conversation message supporting optional tool calls and tool outputs."""
+
+    role: ChatRole
+    content: str
+    tool_calls: tuple[ToolCallRequest, ...] = ()
+    tool_name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ChatGenerationRequest:
-    """Provider-agnostic chat generation request."""
+    """Provider-agnostic chat generation request.
+
+    Supports both Sprint 3 single-turn fields (`system_prompt`, `user_message`) and
+    multi-message tool-calling conversations via `messages` + `tools`.
+    """
 
     model: str
-    system_prompt: str
-    user_message: str
-    temperature: float
-    max_tokens: int
+    system_prompt: str = ""
+    user_message: str = ""
+    temperature: float = 0.7
+    max_tokens: int = 2048
+    messages: tuple[ChatMessage, ...] | None = None
+    tools: tuple[ToolDefinition, ...] = ()
+
+    def resolved_messages(self) -> tuple[ChatMessage, ...]:
+        if self.messages is not None:
+            return self.messages
+        return (
+            ChatMessage(role="system", content=self.system_prompt),
+            ChatMessage(role="user", content=self.user_message),
+        )
 
 
 @dataclass(frozen=True, slots=True)
 class ChatGenerationResult:
-    """Provider-agnostic chat generation result and optional token/timing metadata."""
+    """Provider-agnostic chat generation result with optional tool calls and metadata."""
 
     response: str
     model_name: str
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     total_duration_ms: int | None = None
+    tool_calls: tuple[ToolCallRequest, ...] = ()
 
 
 class ModelProvider(Protocol):

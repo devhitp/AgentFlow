@@ -9,6 +9,7 @@ from app.providers.base import (
     ProviderModelNotFoundError,
     ProviderResponseError,
     ProviderTimeoutError,
+    ProviderToolsNotSupportedError,
     ProviderUnavailableError,
 )
 from app.providers.ollama.schemas import (
@@ -56,6 +57,16 @@ class OllamaClient:
             raise ProviderModelNotFoundError(
                 "Configured model is not available in the local Ollama instance"
             )
+        if response.status_code == 400 and not_found_as_model_error:
+            try:
+                err_payload = response.json()
+            except ValueError:
+                err_payload = None
+            err_text = (
+                str(err_payload.get("error", "")).lower() if isinstance(err_payload, dict) else ""
+            )
+            if "does not support tools" in err_text:
+                raise ProviderToolsNotSupportedError()
         if response.status_code >= 400:
             raise ProviderResponseError(
                 f"Ollama returned an error response (HTTP {response.status_code})"
@@ -84,7 +95,7 @@ class OllamaClient:
         data = await self._request_json(
             "POST",
             "/api/chat",
-            json_body=payload.model_dump(mode="json"),
+            json_body=payload.model_dump(mode="json", exclude_none=True),
             not_found_as_model_error=True,
         )
         try:

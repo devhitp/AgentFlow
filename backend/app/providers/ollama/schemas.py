@@ -3,13 +3,13 @@
 Reference: https://docs.ollama.com/api
 - GET  /api/version
 - GET  /api/tags
-- POST /api/chat
+- POST /api/chat (with optional `tools` and `tool_calls`)
 """
 
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -41,13 +41,48 @@ class OllamaTagsResponse(BaseModel):
     models: list[OllamaTagModel] = Field(default_factory=list)
 
 
+class OllamaToolFunction(BaseModel):
+    """Function schema definition sent to Ollama /api/chat."""
+
+    name: str
+    description: str
+    parameters: dict[str, Any]
+
+
+class OllamaTool(BaseModel):
+    """Tool definition envelope expected by Ollama /api/chat."""
+
+    type: Literal["function"] = "function"
+    function: OllamaToolFunction
+
+
+class OllamaToolCallFunction(BaseModel):
+    """Function call requested by an assistant message from Ollama."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    name: str
+    arguments: dict[str, Any] | str | None = None
+
+
+class OllamaToolCall(BaseModel):
+    """Tool call wrapper inside an Ollama assistant message."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str | None = None
+    function: OllamaToolCallFunction
+
+
 class OllamaChatMessage(BaseModel):
     """Single message object in Ollama /api/chat requests and responses."""
 
     model_config = ConfigDict(extra="ignore")
 
     role: Literal["system", "user", "assistant", "tool"]
-    content: str
+    content: str = ""
+    tool_calls: list[OllamaToolCall] | None = None
+    tool_name: str | None = None
 
 
 class OllamaChatOptions(BaseModel):
@@ -64,6 +99,7 @@ class OllamaChatRequest(BaseModel):
     messages: list[OllamaChatMessage]
     stream: Literal[False] = False
     options: OllamaChatOptions
+    tools: list[OllamaTool] | None = None
 
 
 class OllamaChatResponse(BaseModel):

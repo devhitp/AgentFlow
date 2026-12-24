@@ -1,4 +1,4 @@
-"""Reusable FastAPI dependencies for configuration, DB sessions, providers, and auth."""
+"""Reusable FastAPI dependencies for configuration, DB sessions, providers, tools, and auth."""
 
 from __future__ import annotations
 
@@ -16,7 +16,10 @@ from app.models.user import User
 from app.providers.base import ModelProvider
 from app.services.agent import AgentService
 from app.services.auth import AuthService
-from app.services.execution import AgentExecutionService
+from app.services.execution import AgentExecutionService, ExecutionLimits
+from app.services.tools import ToolBindingService
+from app.tools.executor import ToolExecutor
+from app.tools.registry import ToolRegistry
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -45,6 +48,16 @@ def get_ollama_provider(
     return providers["ollama"]
 
 
+def get_tool_registry(request: Request) -> ToolRegistry:
+    """Return the explicit tool registry stored on the FastAPI app state."""
+    return request.app.state.tool_registry
+
+
+def get_tool_executor(request: Request) -> ToolExecutor:
+    """Return the bounded ToolExecutor stored on the FastAPI app state."""
+    return request.app.state.tool_executor
+
+
 def get_auth_service(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     settings: Annotated[Settings, Depends(get_app_settings)],
@@ -60,16 +73,42 @@ def get_agent_service(
     return AgentService(session=session)
 
 
+def get_tool_binding_service(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    agent_service: Annotated[AgentService, Depends(get_agent_service)],
+    tool_registry: Annotated[ToolRegistry, Depends(get_tool_registry)],
+) -> ToolBindingService:
+    """Construct a ToolBindingService scoped to the current request."""
+    return ToolBindingService(
+        session=session,
+        agent_service=agent_service,
+        registry=tool_registry,
+    )
+
+
 def get_execution_service(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     agent_service: Annotated[AgentService, Depends(get_agent_service)],
     providers: Annotated[dict[str, ModelProvider], Depends(get_providers)],
+    tool_binding_service: Annotated[ToolBindingService, Depends(get_tool_binding_service)],
+    tool_registry: Annotated[ToolRegistry, Depends(get_tool_registry)],
+    tool_executor: Annotated[ToolExecutor, Depends(get_tool_executor)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
 ) -> AgentExecutionService:
-    """Construct an AgentExecutionService bound to the current session and providers."""
+    """Construct an AgentExecutionService bound to the current session, tools, and providers."""
+    limits = ExecutionLimits(
+        max_rounds=settings.tool_max_rounds,
+        max_calls_per_execution=settings.tool_max_calls_per_execution,
+        max_context_bytes=settings.tool_max_context_bytes,
+    )
     return AgentExecutionService(
         session=session,
         agent_service=agent_service,
         providers=providers,
+        tool_binding_service=tool_binding_service,
+        tool_registry=tool_registry,
+        tool_executor=tool_executor,
+        limits=limits,
     )
 
 
@@ -91,6 +130,8 @@ async def get_current_user(
 DbSession = Annotated[AsyncSession, Depends(get_db_session)]
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 AgentServiceDep = Annotated[AgentService, Depends(get_agent_service)]
+ToolRegistryDep = Annotated[ToolRegistry, Depends(get_tool_registry)]
+ToolBindingServiceDep = Annotated[ToolBindingService, Depends(get_tool_binding_service)]
 ExecutionServiceDep = Annotated[AgentExecutionService, Depends(get_execution_service)]
 OllamaProviderDep = Annotated[ModelProvider, Depends(get_ollama_provider)]
 CurrentUser = Annotated[User, Depends(get_current_user)]

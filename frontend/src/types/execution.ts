@@ -19,6 +19,21 @@ export interface InstalledModelsResponse {
 }
 
 export type ExecutionStatus = "pending" | "running" | "succeeded" | "failed";
+export type ToolCallStatus = "succeeded" | "failed";
+
+export interface ToolCallRecord {
+  id: string;
+  round_number: number;
+  sequence_number: number;
+  tool_name: string;
+  arguments: Record<string, unknown> | unknown[] | string | null;
+  status: ToolCallStatus;
+  output: Record<string, unknown> | unknown[] | string | null;
+  error_code: string | null;
+  error_message: string | null;
+  duration_ms: number | null;
+  created_at: string;
+}
 
 export interface AgentRunResult {
   execution_id: string;
@@ -30,6 +45,9 @@ export interface AgentRunResult {
   prompt_tokens: number | null;
   completion_tokens: number | null;
   total_duration_ms: number | null;
+  tool_calls: ToolCallRecord[];
+  tool_call_count: number;
+  total_tool_duration_ms: number;
   created_at: string;
   completed_at: string | null;
 }
@@ -48,6 +66,9 @@ export interface ExecutionRecord {
   prompt_tokens: number | null;
   completion_tokens: number | null;
   total_duration_ms: number | null;
+  tool_calls: ToolCallRecord[];
+  tool_call_count: number;
+  total_tool_duration_ms: number;
   created_at: string;
   completed_at: string | null;
 }

@@ -26,6 +26,7 @@ from app.db.base import Base
 
 if TYPE_CHECKING:
     from app.models.execution import AgentExecution
+    from app.models.tool_binding import AgentToolBinding
     from app.models.user import User
 
 MAX_AGENT_NAME_LENGTH = 120
@@ -106,6 +107,10 @@ class Agent(Base):
 
     owner: Mapped[User] = relationship(back_populates="agents")
     executions: Mapped[list[AgentExecution]] = relationship(
+        back_populates="agent",
+        cascade="all, delete-orphan",
+    )
+    tool_bindings: Mapped[list[AgentToolBinding]] = relationship(
         back_populates="agent",
         cascade="all, delete-orphan",
     )

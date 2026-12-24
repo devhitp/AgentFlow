@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import json
+from typing import Any
+
 from app.providers.base import (
     ChatGenerationRequest,
     ChatGenerationResult,
+    ChatMessage,
     InstalledModel,
     ProviderError,
     ProviderModelNotFoundError,
+    ProviderResponseError,
     ProviderStatus,
 )
 from app.providers.ollama.client import OllamaClient
@@ -15,7 +20,12 @@ from app.providers.ollama.schemas import (
     OllamaChatMessage,
     OllamaChatOptions,
     OllamaChatRequest,
+    OllamaTool,
+    OllamaToolCall,
+    OllamaToolCallFunction,
+    OllamaToolFunction,
 )
+from app.tools.schemas import ToolCallRequest
 
 
 def _split_model_name_and_tag(raw_name: str) -> tuple[str, str | None]:
@@ -34,6 +44,63 @@ def _matches_installed_model(requested: str, installed_name: str) -> bool:
     if req == inst:
         return True
     return ":" not in req and inst == f"{req}:latest"
+
+
+def _serialize_message(message: ChatMessage) -> OllamaChatMessage:
+    """Convert a normalized ChatMessage into Ollama's native message schema."""
+    ollama_tool_calls: list[OllamaToolCall] | None = None
+    if message.tool_calls:
+        ollama_tool_calls = [
+            OllamaToolCall(
+                id=call.call_id,
+                function=OllamaToolCallFunction(name=call.name, arguments=call.arguments),
+            )
+            for call in message.tool_calls
+        ]
+    return OllamaChatMessage(
+        role=message.role,
+        content=message.content,
+        tool_calls=ollama_tool_calls,
+        tool_name=message.tool_name,
+    )
+
+
+def _parse_tool_calls(raw_calls: list[OllamaToolCall] | None) -> tuple[ToolCallRequest, ...]:
+    """Strictly parse Ollama tool calls into normalized ToolCallRequest objects."""
+    if not raw_calls:
+        return ()
+
+    parsed: list[ToolCallRequest] = []
+    for entry in raw_calls:
+        name = entry.function.name.strip()
+        if not name:
+            raise ProviderResponseError("Ollama returned a tool call with an empty name")
+
+        raw_args: Any = entry.function.arguments
+        if raw_args is None:
+            arguments: dict[str, Any] = {}
+        elif isinstance(raw_args, dict):
+            arguments = raw_args
+        elif isinstance(raw_args, str):
+            try:
+                decoded = json.loads(raw_args)
+            except ValueError as exc:
+                raise ProviderResponseError(
+                    "Ollama returned a tool call with malformed JSON arguments"
+                ) from exc
+            if not isinstance(decoded, dict):
+                raise ProviderResponseError(
+                    "Ollama returned a tool call whose arguments are not a JSON object"
+                )
+            arguments = decoded
+        else:
+            raise ProviderResponseError(
+                "Ollama returned a tool call with unsupported argument encoding"
+            )
+
+        parsed.append(ToolCallRequest(name=name, arguments=arguments, call_id=entry.id))
+
+    return tuple(parsed)
 
 
 class OllamaProvider:
@@ -84,19 +151,31 @@ class OllamaProvider:
         if not request.model.strip():
             raise ProviderModelNotFoundError("Model name cannot be empty")
 
+        ollama_tools: list[OllamaTool] | None = None
+        if request.tools:
+            ollama_tools = [
+                OllamaTool(
+                    function=OllamaToolFunction(
+                        name=tool.name,
+                        description=tool.description,
+                        parameters=tool.input_schema,
+                    )
+                )
+                for tool in request.tools
+            ]
+
         payload = OllamaChatRequest(
             model=request.model.strip(),
-            messages=[
-                OllamaChatMessage(role="system", content=request.system_prompt),
-                OllamaChatMessage(role="user", content=request.user_message),
-            ],
+            messages=[_serialize_message(msg) for msg in request.resolved_messages()],
             stream=False,
             options=OllamaChatOptions(
                 temperature=request.temperature,
                 num_predict=request.max_tokens,
             ),
+            tools=ollama_tools,
         )
         result = await self._client.chat(payload)
+        tool_calls = _parse_tool_calls(result.message.tool_calls)
 
         total_duration_ms: int | None = None
         if result.total_duration is not None and result.total_duration >= 0:
@@ -108,6 +187,7 @@ class OllamaProvider:
             prompt_tokens=result.prompt_eval_count,
             completion_tokens=result.eval_count,
             total_duration_ms=total_duration_ms,
+            tool_calls=tool_calls,
         )
 
     async def close(self) -> None:

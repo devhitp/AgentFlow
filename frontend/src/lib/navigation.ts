@@ -107,10 +107,10 @@ export const PLATFORM_READINESS_ITEMS: ReadinessItem[] = [
   },
   {
     id: "inference",
-    name: "Ollama Runtime",
-    detail: "Local LLM chat execution, model discovery, Playground & history",
+    name: "Ollama & Tools",
+    detail: "Local LLM execution, bounded tool calling, Playground & history",
     state: "ready",
-    stageLabel: "Sprint 3",
+    stageLabel: "Sprint 3 & 4",
   },
   {
     id: "orchestration",
