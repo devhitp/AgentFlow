@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import inspect
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.workflow_execution import WorkflowExecution
@@ -130,9 +131,20 @@ class WorkflowPersistenceService:
         error_message: str,
         duration_ms: int,
     ) -> None:
-        execution.status = status
-        execution.error_code = error_code[:64]
-        execution.error_message = error_message.strip()[:_MAX_ERROR_LENGTH]
-        execution.duration_ms = max(0, duration_ms)
-        execution.completed_at = datetime.now(UTC)
+        # Read primary key from ORM identity map without triggering lazy DB refresh
+        # in case an asyncio timeout cancelled an in-flight flush/commit.
+        identity = inspect(execution).identity
+        execution_id = identity[0] if identity else execution.__dict__.get("id")
+        await self._session.rollback()
+        refreshed = (
+            await self._session.get(WorkflowExecution, execution_id)
+            if execution_id is not None
+            else None
+        )
+        target = refreshed if refreshed is not None else execution
+        target.status = status
+        target.error_code = error_code[:64]
+        target.error_message = error_message.strip()[:_MAX_ERROR_LENGTH]
+        target.duration_ms = max(0, duration_ms)
+        target.completed_at = datetime.now(UTC)
         await self._session.commit()

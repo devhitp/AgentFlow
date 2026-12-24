@@ -40,8 +40,15 @@ AgentFlow is an AI Agent Management and Orchestration Platform for developers an
 - **FR-6.6:** Context injection into `AgentExecutionService` separating system prompt, curated memories, and delimited untrusted knowledge excerpts, with persisted source citations (`retrieval_metadata_json`).
 - **FR-6.7:** Frontend UI for `/knowledge`, `/knowledge/[id]`, Agent Knowledge & Memory panels, Playground/History citations, and Workflow step source inspection.
 
-## 3. Planned Capabilities (Sprint 7–11)
-- Redis/Celery async background execution, visual workflow editor (React Flow), streaming traces, evaluations, durable PostgreSQL checkpointing, auth hardening, and Docker packaging.
+### Sprint 7 — Visual Workflow Builder & Execution Visualization
+- **FR-7.1:** React Flow (`@xyflow/react`) visual editor supporting `Start`, `Agent`, `Condition`, and `End` nodes with searchable drag-and-drop / click-to-add palette, minimap, zoom/pan, and directional edges.
+- **FR-7.2:** Lossless bidirectional serialization mapping visual graphs strictly to existing Sprint 5 backend workflow schemas (visual `Condition` nodes compile into backend conditional `WorkflowEdge` rules).
+- **FR-7.3:** Client-side pre-validation mirroring backend DAG invariants (cycles, self-loops, reachability, inactive agents, priorities, defaults, template syntax) with click-to-focus error items; backend remains final authority.
+- **FR-7.4:** Bounded undo/redo history, dirty tracking, `beforeunload` warning, save/load roundtrips via existing HttpOnly BFF routes.
+- **FR-7.5:** Visual execution trace mapping real persisted backend workflow steps onto graph nodes (`idle`, `running`, `succeeded`, `failed`) with node inspector showing outputs, errors, durations, tool calls, and Sprint 6 RAG sources.
+
+## 3. Planned Capabilities (Sprint 8–11)
+- Redis/Celery async background execution & cancellation, streaming SSE traces, evaluations, durable PostgreSQL checkpointing, auth hardening, and Docker packaging.
 
 ## 4. Non-Functional & Security Requirements
 - Strict owner scoping on every workflow, agent, and execution endpoint (uniform `404`).

@@ -114,3 +114,25 @@
 | `GET/PUT` | `/api/v1/agents/{agent_id}/knowledge` | Bearer | List / update agent knowledge bindings |
 | `POST/GET` | `/api/v1/agents/{agent_id}/memories` | Bearer | Explicitly create / list agent memories |
 | `GET/PATCH/DELETE` | `/api/v1/agents/{agent_id}/memories/{memory_id}` | Bearer | Read / update / delete owned memory |
+
+## 8. Visual Workflow Builder & Execution Visualization (Sprint 7)
+
+### Pure Mapping & Logic Layer (`frontend/src/lib/workflows/`)
+- `types.ts`: Editor node/edge data types, visual execution states (`idle`, `running`, `succeeded`, `failed`), validation issues, and snapshot contracts.
+- `mapper.ts`: Explicit bidirectional mapping between backend `Workflow` definitions and React Flow graphs (`workflowToFlow` with Kahn topological layered layout; `flowToWorkflow` compiling visual `Condition` nodes directly into backend conditional `WorkflowEdge`s and omitting UI-only `config`/labels from `start`/`end` nodes so backend `extra="forbid"` validation passes cleanly).
+- `validation.ts`: Client-side DAG pre-validator mirroring `WorkflowValidationService` (node/edge limits, single `start`, `end` reachability, cycles, self-loops, active owned agents, conditional priorities/defaults, safe template syntax and ancestor references). Backend validation remains authoritative.
+- `history.ts`: Bounded immutable undo/redo stack (`MAX_HISTORY_ENTRIES = 50`).
+- `execution.ts`: Maps persisted `WorkflowExecution`/`WorkflowStep` records onto node states and provides `pollExecutionStatus()` with exponential backoff on transient errors, `AbortSignal` cleanup, and immediate stop on terminal status (`succeeded`, `failed`, `cancelled`).
+
+### Client Components (`frontend/src/components/workflows/`)
+- `workflow-editor.tsx` & `workflow-canvas.tsx`: React Flow canvas with custom `start-node.tsx`, `agent-node.tsx`, `condition-node.tsx`, `end-node.tsx`, shared status frame `workflow-node.tsx`, and `workflow-minimap.tsx`.
+- `node-palette.tsx`, `node-config-panel.tsx` (handles both node settings and direct edge routing conditions), `workflow-toolbar.tsx`, `workflow-validation-panel.tsx` (click-to-focus issues), and `execution-node-details.tsx` (lazy-fetches linked `agent_execution_id` for Sprint 4 tool call summaries and Sprint 6 RAG source citations).
+
+### Routes & Existing BFF Reuse
+- `/workflows/new` — Visual Builder / classic Form toggle.
+- `/workflows/[id]/edit` — Full-width visual editor for saved workflows.
+- `/workflows/[id]/executions/[executionId]` — Visual Trace (read-only graph) / Step List toggle.
+- Reuses all existing Sprint 5/6 `HttpOnly` cookie BFF routes (`/api/workflows/*`, `/api/workflow-executions/*`, `/api/agents`, `/api/executions/[id]`). No JWTs are stored in browser storage.
+
+### Current Execution Limitations
+- The existing backend `POST /api/v1/workflows/{id}/run` endpoint executes synchronously via LangGraph. Pause, resume, and durable execution cancellation are not yet implemented; the UI explicitly omits fake pause/resume/cancel buttons.

@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, ArrowRight, Play, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, LayoutGrid, Play, Trash2 } from "lucide-react";
 
 import { WorkflowForm } from "@/components/workflows/workflow-form";
 import {
@@ -162,13 +162,19 @@ export function WorkflowDetailClient({ workflowId }: WorkflowDetailClientProps) 
 
         <div className="flex flex-wrap items-center gap-2">
           <Button asChild size="sm">
+            <Link href={`/workflows/${workflow.id}/edit`}>
+              <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+              Open Visual Editor
+            </Link>
+          </Button>
+          <Button asChild variant="outline" size="sm">
             <Link href={`/workflows/${workflow.id}/run`}>
               <Play className="h-3.5 w-3.5" aria-hidden="true" />
               Run Workflow
             </Link>
           </Button>
           <Button variant="outline" size="sm" onClick={() => setEditing((v) => !v)}>
-            {editing ? "Close editor" : "Edit"}
+            {editing ? "Close form" : "Quick edit"}
           </Button>
           <Dialog>
             <DialogTrigger asChild>
@@ -299,10 +305,13 @@ export function WorkflowDetailClient({ workflowId }: WorkflowDetailClientProps) 
         </div>
       )}
 
-      <Card>
+      <Card id="history">
         <CardHeader>
           <CardTitle>Execution History</CardTitle>
-          <CardDescription>Recent LangGraph runs for this workflow.</CardDescription>
+          <CardDescription>
+            Recent LangGraph runs. Inspect any run on the visual graph without modifying the
+            saved workflow.
+          </CardDescription>
         </CardHeader>
         <CardContent>
           {executions.length === 0 ? (
@@ -319,6 +328,9 @@ export function WorkflowDetailClient({ workflowId }: WorkflowDetailClientProps) 
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <WorkflowStatusBadge status={exec.status} />
+                      <span className="font-mono text-[10px] text-muted-foreground">
+                        {exec.id.slice(0, 8)}
+                      </span>
                       <span className="font-mono text-[11px] text-muted-foreground">
                         {exec.completed_nodes}/{exec.total_nodes} nodes
                       </span>

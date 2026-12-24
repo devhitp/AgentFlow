@@ -3,8 +3,9 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, BookOpen, Brain, Loader2 } from "lucide-react";
+import { ArrowLeft, BookOpen, Brain, LayoutGrid, List, Loader2 } from "lucide-react";
 
+import { WorkflowEditor } from "@/components/workflows/workflow-editor";
 import {
   formatDateTime,
   formatDurationMs,
@@ -13,9 +14,10 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { ApiClientError, executionsApi, workflowsApi } from "@/lib/api-client";
+import { ApiClientError, agentsApi, executionsApi, workflowsApi } from "@/lib/api-client";
+import type { Agent } from "@/types/agent";
 import type { ExecutionRecord } from "@/types/execution";
-import type { WorkflowExecution } from "@/types/workflow";
+import type { Workflow, WorkflowExecution } from "@/types/workflow";
 
 interface WorkflowExecutionDetailClientProps {
   workflowId: string;
@@ -28,6 +30,9 @@ export function WorkflowExecutionDetailClient({
 }: WorkflowExecutionDetailClientProps) {
   const router = useRouter();
   const [execution, setExecution] = useState<WorkflowExecution | null>(null);
+  const [workflow, setWorkflow] = useState<Workflow | null>(null);
+  const [agents, setAgents] = useState<Agent[]>([]);
+  const [viewMode, setViewMode] = useState<"visual" | "steps">("visual");
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [stepDetails, setStepDetails] = useState<Record<string, ExecutionRecord>>({});
@@ -55,10 +60,16 @@ export function WorkflowExecutionDetailClient({
 
   useEffect(() => {
     let active = true;
-    workflowsApi
-      .getExecution(executionId)
-      .then((data) => {
-        if (active) setExecution(data);
+    Promise.all([
+      workflowsApi.getExecution(executionId),
+      workflowsApi.get(workflowId),
+      agentsApi.list({ limit: 100, offset: 0 }),
+    ])
+      .then(([exec, wf, ag]) => {
+        if (!active) return;
+        setExecution(exec);
+        setWorkflow(wf);
+        setAgents(ag.items);
       })
       .catch((error) => {
         if (!active) return;
@@ -77,7 +88,7 @@ export function WorkflowExecutionDetailClient({
     return () => {
       active = false;
     };
-  }, [executionId, router]);
+  }, [executionId, workflowId, router]);
 
   if (loading) {
     return (
@@ -113,24 +124,65 @@ export function WorkflowExecutionDetailClient({
 
   return (
     <div className="space-y-6">
-      <div>
-        <Button asChild variant="ghost" size="sm" className="-ml-2 mb-2 text-muted-foreground">
-          <Link href={`/workflows/${workflowId}`}>
-            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-            Back to Workflow
-          </Link>
-        </Button>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-            Workflow Execution
-          </h1>
-          <WorkflowStatusBadge status={execution.status} />
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <Button asChild variant="ghost" size="sm" className="-ml-2 mb-2 text-muted-foreground">
+            <Link href={`/workflows/${workflowId}`}>
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              Back to Workflow
+            </Link>
+          </Button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
+              Workflow Execution
+            </h1>
+            <WorkflowStatusBadge status={execution.status} />
+          </div>
+          <p className="mt-1 font-mono text-[11px] text-muted-foreground">
+            id: {execution.id} · duration: {formatDurationMs(execution.duration_ms)} · started:{" "}
+            {formatDateTime(execution.started_at)}
+          </p>
         </div>
-        <p className="mt-1 font-mono text-[11px] text-muted-foreground">
-          id: {execution.id} · duration: {formatDurationMs(execution.duration_ms)} · started:{" "}
-          {formatDateTime(execution.started_at)}
-        </p>
+
+        <div className="inline-flex rounded-md border border-border bg-card p-0.5 text-xs">
+          <button
+            type="button"
+            onClick={() => setViewMode("visual")}
+            className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition-colors ${
+              viewMode === "visual"
+                ? "bg-muted text-foreground"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+            Visual Trace
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode("steps")}
+            className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition-colors ${
+              viewMode === "steps"
+                ? "bg-muted text-foreground"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <List className="h-3.5 w-3.5" aria-hidden="true" />
+            Step List
+          </button>
+        </div>
       </div>
+
+      {viewMode === "visual" && workflow ? (
+        <WorkflowEditor
+          initialWorkflow={workflow}
+          ownedAgents={agents}
+          initialExecution={execution}
+          readOnly
+        />
+      ) : null}
+
+      {viewMode === "steps" || !workflow ? (
+        <>
 
       <Card>
         <CardHeader>
@@ -300,6 +352,8 @@ export function WorkflowExecutionDetailClient({
             </div>
           </CardContent>
         </Card>
+      ) : null}
+        </>
       ) : null}
     </div>
   );

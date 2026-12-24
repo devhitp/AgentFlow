@@ -8,7 +8,7 @@ AgentFlow is an AI engineering platform for creating, configuring, executing, mo
 
 ## Current Development Status
 
-**Sprint 6 — RAG & Persistent Agent Memory (Implemented)**
+**Sprint 7 — Visual Workflow Builder & Execution Visualization (Implemented)**
 
 - **Sprint 0:** Monorepo (`frontend/`, `backend/`, `docs/`), FastAPI factory, `GET /health`, Next.js App Router + Tailwind + shadcn/ui shell.
 - **Sprint 1:** SQLAlchemy 2.x async (`asyncpg`), Alembic (`0001_create_users_table`), `User` model, Argon2id hashing, PyJWT access tokens, `/api/v1/auth/*`.
@@ -16,14 +16,14 @@ AgentFlow is an AI engineering platform for creating, configuring, executing, mo
 - **Sprint 3:** Provider abstraction (`backend/app/providers/`), native Ollama client, `agent_executions` (`0003`), Playground & execution history.
 - **Sprint 4:** Explicit tool registry (`calculator`, `current_datetime`), `agent_tool_bindings` & `agent_execution_tool_calls` (`0004`), bounded multi-round tool orchestration, Authorized Tools UI.
 - **Sprint 5:** Real `LangGraph` `StateGraph` orchestration engine (`backend/app/workflows/`), safe DAG validation, conditional routing DSL, prompt templates, step-by-step persistence (`0005`), `/workflows` UI.
-- **Sprint 6:**
-  - Embedding provider abstraction (`backend/app/embeddings/`) backed by Ollama native `POST /api/embed` with strict dimension and finiteness validation.
-  - PostgreSQL + `pgvector` schema and Alembic migration `0006_add_rag_and_memory` (`CREATE EXTENSION IF NOT EXISTS vector`, `vector(768)`, HNSW cosine index, `knowledge_bases`, `knowledge_documents`, `document_chunks`, `agent_knowledge_bindings`, `agent_memories`, `agent_executions.retrieval_metadata_json`).
-  - Safe PDF/TXT/Markdown extraction (no OCR, no disk writes, path traversal sanitization, SHA-256 deduplication) and deterministic overlapping chunker (`~800` tokens / `3200` chars, `~120` tokens / `480` chars overlap).
-  - Real `PgVectorRetrievalRepository` using cosine similarity on PostgreSQL; explicitly returns `501 vector_search_requires_postgresql` on SQLite (never fakes vector search).
-  - Explicit persistent agent memory CRUD (`/api/v1/agents/{agent_id}/memories`); conversations are **never** saved automatically.
-  - `AgentExecutionService` & LangGraph workflow integration injecting memory and delimited untrusted knowledge reference blocks with persisted source citations.
-  - Frontend UI: `/knowledge`, `/knowledge/[id]`, Agent detail Knowledge & Memory panels, Playground & Execution History citations, and Workflow step source inspection.
+- **Sprint 6:** Embedding provider abstraction (`POST /api/embed`), PostgreSQL + `pgvector` schema & HNSW index (`0006`), safe PDF/TXT/Markdown extraction & chunking, explicit persistent agent memory, RAG source citations in Playground & workflow traces.
+- **Sprint 7:**
+  - Production visual workflow builder powered by `@xyflow/react` under `frontend/src/components/workflows/` with pure mapping/validation/history/polling helpers under `frontend/src/lib/workflows/`.
+  - Custom `Start`, `Agent`, `Condition`, and `End` nodes, searchable drag-and-drop & click-to-add palette, edge routing inspector, minimap, zoom/pan controls, and self-loop prevention.
+  - Lossless bidirectional synchronization between React Flow graphs and the existing strict backend schema (visual `Condition` nodes compile cleanly into backend conditional `WorkflowEdge` rules; `start`/`end` UI labels stay editor-only).
+  - Bounded undo/redo stack (50 snapshots, `Ctrl/Cmd+Z` and `Ctrl/Cmd+Shift+Z`), dirty-state & `beforeunload` warnings, and client-side pre-validation matching `WorkflowValidationService` with click-to-focus issues.
+  - Real backend execution via LangGraph with visual node status overlays (`idle`, `running`, `succeeded`, `failed`), bounded exponential-backoff polling with `AbortController` cleanup, and clickable node execution details showing tool call summaries and Sprint 6 RAG retrieved knowledge sources.
+  - Routes: `/workflows/new` (Visual Builder / Form toggle), `/workflows/[id]/edit`, and `/workflows/[id]/executions/[executionId]` (Visual Trace / Step List toggle).
 
 > **Checkpointing & Ingestion note:** Sprint 5–6 persist workflow steps and document ingestion states immediately via SQLAlchemy. Durable process-crash resume (PostgreSQL LangGraph checkpointer) and distributed job queues (Redis/Celery) are reserved for later sprints.
 
@@ -33,7 +33,7 @@ AgentFlow is an AI engineering platform for creating, configuring, executing, mo
 
 | Layer | Technologies |
 | --- | --- |
-| Frontend | Next.js 16 (App Router), TypeScript, Tailwind CSS 4, shadcn/ui, Lucide Icons, HttpOnly BFF route handlers |
+| Frontend | Next.js 16 (App Router), TypeScript, Tailwind CSS 4, shadcn/ui, React Flow (`@xyflow/react`), Lucide Icons, HttpOnly BFF route handlers |
 | Backend | Python 3.11+, FastAPI, Pydantic, SQLAlchemy 2.x Async, asyncpg, pgvector, pypdf, python-multipart, Alembic, LangGraph 1.3, httpx, PyJWT, argon2-cffi, Uvicorn |
 | Local LLM | Ollama native HTTP API (`http://127.0.0.1:11434`) |
 | Testing & QA | Pytest, pytest-asyncio, httpx2, aiosqlite (isolated fallback), Ruff, ESLint, TypeScript |

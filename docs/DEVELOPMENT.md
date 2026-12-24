@@ -75,6 +75,7 @@ alembic upgrade head --sql    # Preview PostgreSQL DDL offline
 cd frontend
 npm run lint
 npm run typecheck
+npm test
 npm run build
 ```
 

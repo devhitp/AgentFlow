@@ -16,7 +16,7 @@ async function ExecutionDetailLoader({ params }: ExecutionDetailPageProps) {
 export default function WorkflowExecutionDetailPage({ params }: ExecutionDetailPageProps) {
   return (
     <AppShell pageTitle="Execution Trace">
-      <div className="mx-auto max-w-4xl">
+      <div className="mx-auto max-w-[1600px]">
         <Suspense
           fallback={
             <Card>
