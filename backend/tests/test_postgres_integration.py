@@ -15,11 +15,12 @@ import os
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlparse
 from uuid import uuid4
 
 import pytest
 from alembic.config import Config
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 
 from alembic import command
@@ -46,6 +47,7 @@ pytestmark = pytest.mark.postgres
 
 _PG_URL = os.environ.get("AGENTFLOW_TEST_DATABASE_URL", "")
 _IS_POSTGRES = _PG_URL.startswith("postgresql+asyncpg://")
+_REQUIRED_TEST_DB_NAME = "agentflow_test"
 
 
 def _require_postgres() -> str:
@@ -54,7 +56,34 @@ def _require_postgres() -> str:
             "Live PostgreSQL integration tests require AGENTFLOW_TEST_DATABASE_URL "
             "starting with postgresql+asyncpg://"
         )
+    parsed = urlparse(_PG_URL)
+    db_name = parsed.path.lstrip("/")
+    if db_name != _REQUIRED_TEST_DB_NAME:
+        raise RuntimeError(
+            "Refusing to run destructive PostgreSQL integration tests against "
+            f"database '{db_name or '<empty>'}'. "
+            f"AGENTFLOW_TEST_DATABASE_URL must target '{_REQUIRED_TEST_DB_NAME}'."
+        )
     return _PG_URL
+
+
+def _build_alembic_config(url: str) -> Config:
+    backend_dir = Path(__file__).resolve().parent.parent
+    cfg = Config(str(backend_dir / "alembic.ini"))
+    cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+    # Escape '%' so passwords containing percent signs do not trigger ConfigParser interpolation.
+    cfg.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
+    return cfg
+
+
+async def _alembic_upgrade(cfg: Config, revision: str) -> None:
+    # Alembic env.py calls asyncio.run(), which conflicts with pytest-asyncio's active loop.
+    await asyncio.to_thread(command.upgrade, cfg, revision)
+
+
+async def _alembic_downgrade(cfg: Config, revision: str) -> None:
+    # Alembic env.py calls asyncio.run(), which conflicts with pytest-asyncio's active loop.
+    await asyncio.to_thread(command.downgrade, cfg, revision)
 
 
 def _pg_settings(url: str) -> Settings:
@@ -77,33 +106,276 @@ def _pg_settings(url: str) -> Settings:
     )
 
 
+_DOUBLE_PREFIX_CHECK_REGEX = "^ck_.+_ck_"
+
+
+async def _truncate_all_tables(manager: DatabaseManager) -> None:
+    """Clear all application table rows in agentflow_test without dropping alembic_version."""
+    async with manager.engine.begin() as conn:
+        tables = await conn.run_sync(
+            lambda c: [t for t in inspect(c).get_table_names() if t != "alembic_version"]
+        )
+        if not tables:
+            return
+        preparer = conn.dialect.identifier_preparer
+        quoted = ", ".join(preparer.quote(t) for t in tables)
+        await conn.execute(text(f"TRUNCATE TABLE {quoted} RESTART IDENTITY CASCADE"))
+
+
 @pytest.fixture
 async def pg_db() -> AsyncIterator[DatabaseManager]:
     url = _require_postgres()
-    backend_dir = Path(__file__).resolve().parent.parent
-    cfg = Config(str(backend_dir / "alembic.ini"))
-    cfg.set_main_option("script_location", str(backend_dir / "alembic"))
-    cfg.set_main_option("sqlalchemy.url", url)
+    cfg = _build_alembic_config(url)
 
-    command.downgrade(cfg, "base")
-    command.upgrade(cfg, "head")
+    # Clear leftover rows before downgrading so a failed prior run cannot block setup.
+    pre_db = DatabaseManager(_pg_settings(url))
+    try:
+        await _truncate_all_tables(pre_db)
+    finally:
+        await pre_db.dispose()
+
+    await _alembic_downgrade(cfg, "base")
+    await _alembic_upgrade(cfg, "head")
 
     manager = DatabaseManager(_pg_settings(url))
     try:
         yield manager
     finally:
-        await manager.dispose()
+        try:
+            await _truncate_all_tables(manager)
+        finally:
+            await manager.dispose()
 
 
 async def test_pg_migrations_schema_pgvector_and_downgrade() -> None:
     url = _require_postgres()
-    backend_dir = Path(__file__).resolve().parent.parent
-    cfg = Config(str(backend_dir / "alembic.ini"))
-    cfg.set_main_option("script_location", str(backend_dir / "alembic"))
-    cfg.set_main_option("sqlalchemy.url", url)
+    cfg = _build_alembic_config(url)
 
-    command.downgrade(cfg, "base")
-    command.upgrade(cfg, "head")
+    pre_db = DatabaseManager(_pg_settings(url))
+    try:
+        await _truncate_all_tables(pre_db)
+    finally:
+        await pre_db.dispose()
+
+    await _alembic_downgrade(cfg, "base")
+
+    # Verify workflow_nodes constraints at 0006, across 0007 upgrade, and 0007 downgrade.
+    await _alembic_upgrade(cfg, "0006_add_rag_and_memory")
+    manager = DatabaseManager(_pg_settings(url))
+    try:
+        async with manager.engine.connect() as conn:
+            rows_0006 = (
+                await conn.execute(
+                    text(
+                        "SELECT conname, pg_get_constraintdef(oid) "
+                        "FROM pg_constraint WHERE conrelid = 'workflow_nodes'::regclass"
+                    )
+                )
+            ).all()
+            cons_0006 = {name: defn for name, defn in rows_0006}
+            assert "ck_workflow_nodes_type_valid" in cons_0006
+            assert "approval" not in cons_0006["ck_workflow_nodes_type_valid"]
+            assert not any("ck_workflow_nodes_ck_" in name for name in cons_0006)
+            unrelated_0006 = {name for name in cons_0006 if name != "ck_workflow_nodes_type_valid"}
+    finally:
+        await manager.dispose()
+
+    await _alembic_upgrade(cfg, "0007_add_durable_execution_and_approvals")
+    manager = DatabaseManager(_pg_settings(url))
+    try:
+        async with manager.engine.connect() as conn:
+            rows_0007 = (
+                await conn.execute(
+                    text(
+                        "SELECT conname, pg_get_constraintdef(oid) "
+                        "FROM pg_constraint WHERE conrelid = 'workflow_nodes'::regclass"
+                    )
+                )
+            ).all()
+            cons_0007 = {name: defn for name, defn in rows_0007}
+            assert "ck_workflow_nodes_type_valid" in cons_0007
+            assert "approval" in cons_0007["ck_workflow_nodes_type_valid"]
+            assert unrelated_0006.issubset(cons_0007.keys())
+            assert not any("_ck_" in name for name in cons_0007)
+
+            # Confirm no actual double-prefixed CHECK constraints exist (avoid LIKE '_' wildcard).
+            bad_cons = (
+                (
+                    await conn.execute(
+                        text(
+                            "SELECT conname FROM pg_constraint "
+                            "WHERE connamespace = current_schema()::regnamespace "
+                            "AND conname ~ :pattern"
+                        ),
+                        {"pattern": _DOUBLE_PREFIX_CHECK_REGEX},
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert bad_cons == []
+
+            # Regression check: regex flags double-prefixed ck_ names, never 'checksum' names.
+            matches = (
+                await conn.execute(
+                    text(
+                        "SELECT name, (name ~ :pattern) AS is_bad FROM (VALUES "
+                        "('ck_workflow_executions_ck_workflow_executions_status_valid'), "
+                        "('ck_workflow_nodes_ck_workflow_nodes_type_valid'), "
+                        "('knowledge_documents_checksum_sha256_not_null'), "
+                        "('ck_workflow_executions_status_valid'), "
+                        "('ck_knowledge_documents_checksum_valid')"
+                        ") AS t(name)"
+                    ),
+                    {"pattern": _DOUBLE_PREFIX_CHECK_REGEX},
+                )
+            ).all()
+            match_map = {name: bool(is_bad) for name, is_bad in matches}
+            assert match_map["ck_workflow_executions_ck_workflow_executions_status_valid"] is True
+            assert match_map["ck_workflow_nodes_ck_workflow_nodes_type_valid"] is True
+            assert match_map["knowledge_documents_checksum_sha256_not_null"] is False
+            assert match_map["ck_workflow_executions_status_valid"] is False
+            assert match_map["ck_knowledge_documents_checksum_valid"] is False
+    finally:
+        await manager.dispose()
+
+    # Data-safe downgrade check: use schema-exact Core SQL matching revision 0007
+    # (current User ORM includes is_admin, which is only added in revision 0008).
+    user_id = uuid4()
+    workflow_id = uuid4()
+    queued_id = uuid4()
+    done_id = uuid4()
+    now = datetime.now(UTC)
+
+    manager = DatabaseManager(_pg_settings(url))
+    try:
+        async with manager.engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO users (id, email, hashed_password, is_active, created_at, "
+                    "updated_at) VALUES (:id, :email, :hashed_password, :is_active, "
+                    ":created_at, :updated_at)"
+                ),
+                {
+                    "id": user_id,
+                    "email": "pg-dg@example.com",
+                    "hashed_password": hash_password("StrongPass123!"),
+                    "is_active": True,
+                    "created_at": now,
+                    "updated_at": now,
+                },
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO workflows (id, owner_id, name, is_active, created_at, "
+                    "updated_at) VALUES (:id, :owner_id, :name, :is_active, "
+                    ":created_at, :updated_at)"
+                ),
+                {
+                    "id": workflow_id,
+                    "owner_id": user_id,
+                    "name": "DG WF",
+                    "is_active": True,
+                    "created_at": now,
+                    "updated_at": now,
+                },
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO workflow_executions "
+                    "(id, workflow_id, owner_id, status, input_json, total_nodes, "
+                    "completed_nodes, attempt_count, max_attempts, created_at, updated_at) "
+                    "VALUES (:id, :workflow_id, :owner_id, :status, CAST(:input_json AS json), "
+                    ":total_nodes, :completed_nodes, :attempt_count, :max_attempts, "
+                    ":created_at, :updated_at)"
+                ),
+                [
+                    {
+                        "id": queued_id,
+                        "workflow_id": workflow_id,
+                        "owner_id": user_id,
+                        "status": "queued",
+                        "input_json": '{"message": "queued"}',
+                        "total_nodes": 1,
+                        "completed_nodes": 0,
+                        "attempt_count": 0,
+                        "max_attempts": 3,
+                        "created_at": now,
+                        "updated_at": now,
+                    },
+                    {
+                        "id": done_id,
+                        "workflow_id": workflow_id,
+                        "owner_id": user_id,
+                        "status": "succeeded",
+                        "input_json": '{"message": "done"}',
+                        "total_nodes": 1,
+                        "completed_nodes": 1,
+                        "attempt_count": 1,
+                        "max_attempts": 3,
+                        "created_at": now,
+                        "updated_at": now,
+                    },
+                ],
+            )
+    finally:
+        await manager.dispose()
+
+    with pytest.raises(RuntimeError, match=r"workflow_executions\.status.*queued"):
+        await _alembic_downgrade(cfg, "0006_add_rag_and_memory")
+
+    # Verify the blocked downgrade preserved both rows and kept revision at 0007.
+    manager = DatabaseManager(_pg_settings(url))
+    try:
+        async with manager.engine.begin() as conn:
+            rev = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
+            assert rev == "0007_add_durable_execution_and_approvals"
+            cnt = (
+                await conn.execute(text("SELECT COUNT(*) FROM workflow_executions"))
+            ).scalar_one()
+            assert cnt == 2
+            await conn.execute(
+                text("DELETE FROM workflow_executions WHERE id = :id"),
+                {"id": queued_id},
+            )
+    finally:
+        await manager.dispose()
+
+    # Now only compatible ('succeeded') row remains; downgrade and re-upgrade must preserve it.
+    await _alembic_downgrade(cfg, "0006_add_rag_and_memory")
+    manager = DatabaseManager(_pg_settings(url))
+    try:
+        async with manager.engine.connect() as conn:
+            rows_down = (
+                await conn.execute(
+                    text(
+                        "SELECT conname, pg_get_constraintdef(oid) "
+                        "FROM pg_constraint WHERE conrelid = 'workflow_nodes'::regclass"
+                    )
+                )
+            ).all()
+            cons_down = {name: defn for name, defn in rows_down}
+            assert "ck_workflow_nodes_type_valid" in cons_down
+            assert "approval" not in cons_down["ck_workflow_nodes_type_valid"]
+            assert unrelated_0006.issubset(cons_down.keys())
+            kept_status = (
+                await conn.execute(text("SELECT status FROM workflow_executions"))
+            ).scalar_one()
+            assert kept_status == "succeeded"
+    finally:
+        await manager.dispose()
+
+    await _alembic_upgrade(cfg, "head")
+    manager = DatabaseManager(_pg_settings(url))
+    try:
+        async with manager.engine.connect() as conn:
+            kept_after_up = (
+                await conn.execute(text("SELECT status FROM workflow_executions"))
+            ).scalar_one()
+            assert kept_after_up == "succeeded"
+        await _truncate_all_tables(manager)
+    finally:
+        await manager.dispose()
 
     manager = DatabaseManager(_pg_settings(url))
     try:
@@ -141,8 +413,65 @@ async def test_pg_migrations_schema_pgvector_and_downgrade() -> None:
     finally:
         await manager.dispose()
 
-    command.downgrade(cfg, "0007_add_durable_execution_and_approvals")
-    command.upgrade(cfg, "head")
+    await _alembic_downgrade(cfg, "0007_add_durable_execution_and_approvals")
+    manager = DatabaseManager(_pg_settings(url))
+    try:
+        async with manager.engine.connect() as conn:
+            # Verify the longest revision ID (40 chars) is stored cleanly in alembic_version.
+            stored_rev = (
+                await conn.execute(text("SELECT version_num FROM alembic_version"))
+            ).scalar_one()
+            assert stored_rev == "0007_add_durable_execution_and_approvals"
+            assert len(stored_rev) == 40
+
+            max_len = (
+                await conn.execute(
+                    text(
+                        "SELECT character_maximum_length FROM information_schema.columns "
+                        "WHERE table_schema = current_schema() "
+                        "AND table_name = 'alembic_version' "
+                        "AND column_name = 'version_num'"
+                    )
+                )
+            ).scalar_one()
+            assert max_len is not None and max_len >= 255
+    finally:
+        await manager.dispose()
+
+    await _alembic_upgrade(cfg, "head")
+
+    # Simulate an existing PostgreSQL DB created with Alembic's legacy VARCHAR(32) column at 0002.
+    await _alembic_downgrade(cfg, "0002_create_agents_table")
+    manager = DatabaseManager(_pg_settings(url))
+    try:
+        async with manager.engine.begin() as conn:
+            await conn.execute(
+                text("ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(32)")
+            )
+    finally:
+        await manager.dispose()
+
+    await _alembic_upgrade(cfg, "head")
+    manager = DatabaseManager(_pg_settings(url))
+    try:
+        async with manager.engine.connect() as conn:
+            final_rev = (
+                await conn.execute(text("SELECT version_num FROM alembic_version"))
+            ).scalar_one()
+            assert final_rev == "0008_add_observability_tables"
+            widened_len = (
+                await conn.execute(
+                    text(
+                        "SELECT character_maximum_length FROM information_schema.columns "
+                        "WHERE table_schema = current_schema() "
+                        "AND table_name = 'alembic_version' "
+                        "AND column_name = 'version_num'"
+                    )
+                )
+            ).scalar_one()
+            assert widened_len is not None and widened_len >= 255
+    finally:
+        await manager.dispose()
 
 
 async def test_pg_concurrent_skip_locked_job_claiming_and_lease_recovery(

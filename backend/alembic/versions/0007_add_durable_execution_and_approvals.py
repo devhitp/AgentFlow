@@ -42,9 +42,9 @@ def upgrade() -> None:
                 f"node_type IN ({_NEW_NODE_TYPES})",
             )
     else:
-        op.drop_constraint("ck_workflow_nodes_type_valid", "workflow_nodes", type_="check")
+        op.drop_constraint(op.f("ck_workflow_nodes_type_valid"), "workflow_nodes", type_="check")
         op.create_check_constraint(
-            "ck_workflow_nodes_type_valid",
+            op.f("ck_workflow_nodes_type_valid"),
             "workflow_nodes",
             f"node_type IN ({_NEW_NODE_TYPES})",
         )
@@ -155,20 +155,20 @@ def upgrade() -> None:
             ),
         )
         op.drop_constraint(
-            "ck_workflow_executions_status_valid", "workflow_executions", type_="check"
+            op.f("ck_workflow_executions_status_valid"), "workflow_executions", type_="check"
         )
         op.create_check_constraint(
-            "ck_workflow_executions_status_valid",
+            op.f("ck_workflow_executions_status_valid"),
             "workflow_executions",
             f"status IN ({_NEW_EXEC_STATUSES})",
         )
         op.create_check_constraint(
-            "ck_workflow_executions_attempt_count_nn",
+            op.f("ck_workflow_executions_attempt_count_nn"),
             "workflow_executions",
             "attempt_count >= 0",
         )
         op.create_check_constraint(
-            "ck_workflow_executions_max_attempts_pos",
+            op.f("ck_workflow_executions_max_attempts_pos"),
             "workflow_executions",
             "max_attempts >= 1",
         )
@@ -195,9 +195,9 @@ def upgrade() -> None:
                 f"status IN ({_NEW_STEP_STATUSES})",
             )
     else:
-        op.drop_constraint("ck_workflow_steps_status_valid", "workflow_steps", type_="check")
+        op.drop_constraint(op.f("ck_workflow_steps_status_valid"), "workflow_steps", type_="check")
         op.create_check_constraint(
-            "ck_workflow_steps_status_valid",
+            op.f("ck_workflow_steps_status_valid"),
             "workflow_steps",
             f"status IN ({_NEW_STEP_STATUSES})",
         )
@@ -446,8 +446,42 @@ def upgrade() -> None:
     )
 
 
+def _ensure_downgrade_data_compatible(bind: sa.Connection) -> None:
+    """Abort downgrade before DDL changes if rows use values unsupported in revision 0006."""
+    checks = (
+        ("workflow_nodes", "node_type", _OLD_NODE_TYPES),
+        ("workflow_executions", "status", _OLD_EXEC_STATUSES),
+        ("workflow_steps", "status", _OLD_STEP_STATUSES),
+    )
+    incompatibilities: list[str] = []
+    for table_name, column_name, allowed_sql in checks:
+        rows = bind.execute(
+            sa.text(
+                f"SELECT {column_name}, COUNT(*) "
+                f"FROM {table_name} "
+                f"WHERE {column_name} NOT IN ({allowed_sql}) "
+                f"GROUP BY {column_name} "
+                f"ORDER BY {column_name}"
+            )
+        ).all()
+        if rows:
+            summary = ", ".join(f"{val!r}={count}" for val, count in rows)
+            incompatibilities.append(f"{table_name}.{column_name}: {summary}")
+
+    if incompatibilities:
+        details = "; ".join(incompatibilities)
+        raise RuntimeError(
+            "Cannot safely downgrade from 0007_add_durable_execution_and_approvals to "
+            "0006_add_rag_and_memory because existing rows contain values unsupported by "
+            f"the 0006 schema ({details}). No data was deleted or modified and no schema "
+            "changes were applied. Resolve, archive, or migrate these rows explicitly "
+            "before downgrading."
+        )
+
+
 def downgrade() -> None:
     bind = op.get_bind()
+    _ensure_downgrade_data_compatible(bind)
     is_sqlite = bind.dialect.name == "sqlite"
 
     op.drop_index("ix_lg_cp_writes_lookup", table_name="langgraph_checkpoint_writes")
@@ -487,9 +521,9 @@ def downgrade() -> None:
                 f"status IN ({_OLD_STEP_STATUSES})",
             )
     else:
-        op.drop_constraint("ck_workflow_steps_status_valid", "workflow_steps", type_="check")
+        op.drop_constraint(op.f("ck_workflow_steps_status_valid"), "workflow_steps", type_="check")
         op.create_check_constraint(
-            "ck_workflow_steps_status_valid",
+            op.f("ck_workflow_steps_status_valid"),
             "workflow_steps",
             f"status IN ({_OLD_STEP_STATUSES})",
         )
@@ -524,16 +558,16 @@ def downgrade() -> None:
             )
     else:
         op.drop_constraint(
-            "ck_workflow_executions_max_attempts_pos", "workflow_executions", type_="check"
+            op.f("ck_workflow_executions_max_attempts_pos"), "workflow_executions", type_="check"
         )
         op.drop_constraint(
-            "ck_workflow_executions_attempt_count_nn", "workflow_executions", type_="check"
+            op.f("ck_workflow_executions_attempt_count_nn"), "workflow_executions", type_="check"
         )
         op.drop_constraint(
-            "ck_workflow_executions_status_valid", "workflow_executions", type_="check"
+            op.f("ck_workflow_executions_status_valid"), "workflow_executions", type_="check"
         )
         op.create_check_constraint(
-            "ck_workflow_executions_status_valid",
+            op.f("ck_workflow_executions_status_valid"),
             "workflow_executions",
             f"status IN ({_OLD_EXEC_STATUSES})",
         )
@@ -560,9 +594,9 @@ def downgrade() -> None:
                 f"node_type IN ({_OLD_NODE_TYPES})",
             )
     else:
-        op.drop_constraint("ck_workflow_nodes_type_valid", "workflow_nodes", type_="check")
+        op.drop_constraint(op.f("ck_workflow_nodes_type_valid"), "workflow_nodes", type_="check")
         op.create_check_constraint(
-            "ck_workflow_nodes_type_valid",
+            op.f("ck_workflow_nodes_type_valid"),
             "workflow_nodes",
             f"node_type IN ({_OLD_NODE_TYPES})",
         )

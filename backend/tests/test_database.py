@@ -127,6 +127,22 @@ def test_alembic_configuration_and_offline_postgres_sql(
 
     command.upgrade(cfg, "head", sql=True)
     generated_sql = capsys.readouterr().out
+    assert max(len(rev) for rev in revisions) == 40
+    assert "version_num VARCHAR(255) NOT NULL" in generated_sql
+    assert "version_num VARCHAR(32) NOT NULL" not in generated_sql
+    assert "ck_workflow_nodes_ck_" not in generated_sql
+    assert "ck_workflow_executions_ck_" not in generated_sql
+    assert "ck_workflow_steps_ck_" not in generated_sql
+    assert (
+        "ALTER TABLE workflow_nodes DROP CONSTRAINT ck_workflow_nodes_type_valid" in generated_sql
+    )
+    assert (
+        "ALTER TABLE workflow_executions DROP CONSTRAINT ck_workflow_executions_status_valid"
+        in generated_sql
+    )
+    assert (
+        "ALTER TABLE workflow_steps DROP CONSTRAINT ck_workflow_steps_status_valid" in generated_sql
+    )
     assert "CREATE EXTENSION IF NOT EXISTS vector" in generated_sql
     assert "CREATE TABLE users" in generated_sql
     assert "CREATE TABLE agents" in generated_sql
@@ -214,3 +230,89 @@ def test_alembic_online_upgrade_and_downgrade_roundtrip(tmp_path: Path) -> None:
     command.downgrade(cfg, "base")
     command.upgrade(cfg, "head")
     assert db_file.is_file()
+
+
+def test_0007_downgrade_blocks_incompatible_statuses_without_data_loss(tmp_path: Path) -> None:
+    import sqlite3
+
+    backend_dir = Path(__file__).resolve().parent.parent
+    db_file = tmp_path / "downgrade_guard.db"
+
+    cfg = Config(str(backend_dir / "alembic.ini"))
+    cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", f"sqlite+aiosqlite:///{db_file.as_posix()}")
+
+    command.upgrade(cfg, "0007_add_durable_execution_and_approvals")
+
+    # Seed user, workflow, one compatible ('succeeded') row, and one incompatible ('queued') row.
+    with sqlite3.connect(db_file) as conn:
+        conn.execute(
+            "INSERT INTO users (id, email, hashed_password, is_active) VALUES (?, ?, ?, 1)",
+            ("00000000-0000-0000-0000-000000000001", "dg@example.com", "$argon2id$stub"),
+        )
+        conn.execute(
+            "INSERT INTO workflows (id, owner_id, name, is_active) VALUES (?, ?, ?, 1)",
+            (
+                "00000000-0000-0000-0000-000000000002",
+                "00000000-0000-0000-0000-000000000001",
+                "DG WF",
+            ),
+        )
+        conn.execute(
+            "INSERT INTO workflow_executions "
+            "(id, workflow_id, owner_id, status, input_json, total_nodes, completed_nodes, "
+            "attempt_count, max_attempts) VALUES (?, ?, ?, ?, '{}', 1, 0, 0, 3)",
+            (
+                "00000000-0000-0000-0000-000000000010",
+                "00000000-0000-0000-0000-000000000002",
+                "00000000-0000-0000-0000-000000000001",
+                "queued",
+            ),
+        )
+        conn.execute(
+            "INSERT INTO workflow_executions "
+            "(id, workflow_id, owner_id, status, input_json, total_nodes, completed_nodes, "
+            "attempt_count, max_attempts) VALUES (?, ?, ?, ?, '{}', 1, 1, 1, 3)",
+            (
+                "00000000-0000-0000-0000-000000000011",
+                "00000000-0000-0000-0000-000000000002",
+                "00000000-0000-0000-0000-000000000001",
+                "succeeded",
+            ),
+        )
+        conn.commit()
+
+    for bad_status in ("queued", "awaiting_approval", "cancel_requested"):
+        with sqlite3.connect(db_file) as conn:
+            conn.execute(
+                "UPDATE workflow_executions SET status = ? WHERE id = ?",
+                (bad_status, "00000000-0000-0000-0000-000000000010"),
+            )
+            conn.commit()
+
+        with pytest.raises(RuntimeError, match=rf"workflow_executions\.status.*{bad_status}"):
+            command.downgrade(cfg, "0006_add_rag_and_memory")
+
+        with sqlite3.connect(db_file) as conn:
+            ver = conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+            assert ver == "0007_add_durable_execution_and_approvals"
+            cnt = conn.execute("SELECT COUNT(*) FROM workflow_executions").fetchone()[0]
+            assert cnt == 2
+
+    # Remove the incompatible row and confirm downgrade + re-upgrade preserve 'succeeded'.
+    with sqlite3.connect(db_file) as conn:
+        conn.execute(
+            "DELETE FROM workflow_executions WHERE id = ?",
+            ("00000000-0000-0000-0000-000000000010",),
+        )
+        conn.commit()
+
+    command.downgrade(cfg, "0006_add_rag_and_memory")
+    with sqlite3.connect(db_file) as conn:
+        kept = conn.execute("SELECT status FROM workflow_executions").fetchall()
+        assert kept == [("succeeded",)]
+
+    command.upgrade(cfg, "head")
+    with sqlite3.connect(db_file) as conn:
+        kept_after = conn.execute("SELECT status FROM workflow_executions").fetchall()
+        assert kept_after == [("succeeded",)]
