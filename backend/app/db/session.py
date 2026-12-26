@@ -35,6 +35,9 @@ REQUIRED_TABLES: tuple[str, ...] = (
     "evaluation_runs",
     "evaluation_case_results",
     "evaluation_jobs",
+    "organizations",
+    "organization_members",
+    "audit_logs",
 )
 
 

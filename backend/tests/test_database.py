@@ -115,6 +115,7 @@ def test_alembic_configuration_and_offline_postgres_sql(
     script = ScriptDirectory.from_config(cfg)
     revisions = [rev.revision for rev in script.walk_revisions()]
     assert revisions == [
+        "0011_add_organizations_and_audit_logs",
         "0010_add_advanced_orchestration",
         "0009_add_evaluation_and_benchmarking",
         "0008_add_observability_tables",

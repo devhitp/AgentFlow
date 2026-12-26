@@ -14,6 +14,7 @@ from app.api.routes import (
     knowledge,
     memory,
     operations,
+    organizations,
     providers,
     tools,
     workflows,
@@ -34,5 +35,6 @@ v1_router.include_router(executions.router)
 v1_router.include_router(workflows.router)
 v1_router.include_router(approvals.router)
 v1_router.include_router(evaluations.router)
+v1_router.include_router(organizations.router)
 v1_router.include_router(operations.router)
 api_router.include_router(v1_router)

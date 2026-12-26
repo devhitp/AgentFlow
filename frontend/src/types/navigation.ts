@@ -9,6 +9,7 @@ export type NavIconName =
   | "activity"
   | "flask-conical"
   | "database"
+  | "building-2"
   | "settings";
 
 export interface NavItem {

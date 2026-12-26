@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import {
   Activity,
   Bot,
+  Building2,
   Database,
   FlaskConical,
   LayoutDashboard,
@@ -31,6 +32,7 @@ const NAV_ICONS: Record<NavIconName, typeof LayoutDashboard> = {
   activity: Activity,
   "flask-conical": FlaskConical,
   database: Database,
+  "building-2": Building2,
   settings: Settings,
 };
 

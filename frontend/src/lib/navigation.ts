@@ -75,6 +75,13 @@ export const NAVIGATION_SECTIONS: NavSection[] = [
         status: "active",
       },
       {
+        id: "governance",
+        label: "Governance",
+        href: "/governance",
+        icon: "building-2",
+        status: "active",
+      },
+      {
         id: "settings",
         label: "Settings",
         href: "/settings",
