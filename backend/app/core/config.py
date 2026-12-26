@@ -242,6 +242,21 @@ class Settings(BaseSettings):
             raise ValueError(
                 "AGENTFLOW_EVAL_RUN_TIMEOUT_SECONDS must be >= AGENTFLOW_EVAL_CASE_TIMEOUT_SECONDS"
             )
+        if self.environment == "production":
+            if self.debug:
+                raise ValueError("AGENTFLOW_DEBUG must be false when environment=production")
+            if not self.cors_origins or any(o == "*" for o in self.cors_origins):
+                raise ValueError(
+                    "AGENTFLOW_CORS_ORIGINS must specify explicit origins (no '*') in production"
+                )
+            lowered_secret = self.jwt_secret_key.get_secret_value().strip().lower()
+            if any(
+                marker in lowered_secret
+                for marker in ("change-me", "changeme", "replace-me", "dev-secret", "example")
+            ):
+                raise ValueError(
+                    "AGENTFLOW_JWT_SECRET_KEY appears to be a placeholder value in production"
+                )
         return self
 
 
