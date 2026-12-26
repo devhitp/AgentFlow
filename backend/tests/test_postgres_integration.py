@@ -543,6 +543,8 @@ async def test_pg_migrations_schema_pgvector_and_downgrade() -> None:
     finally:
         await manager.dispose()
 
+    expected_head = ScriptDirectory.from_config(cfg).get_current_head()
+    assert expected_head is not None
     await _alembic_upgrade(cfg, "head")
     manager = DatabaseManager(_pg_settings(url))
     try:
@@ -550,7 +552,7 @@ async def test_pg_migrations_schema_pgvector_and_downgrade() -> None:
             final_rev = (
                 await conn.execute(text("SELECT version_num FROM alembic_version"))
             ).scalar_one()
-            assert final_rev == "0009_add_evaluation_and_benchmarking"
+            assert final_rev == expected_head
             widened_len = (
                 await conn.execute(
                     text(
