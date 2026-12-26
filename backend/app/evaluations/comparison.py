@@ -42,6 +42,15 @@ def compare_evaluation_runs(
         warnings.append(
             "Evaluator suite configurations differ between baseline and candidate runs."
         )
+    non_terminal = []
+    if baseline.status in ("queued", "running"):
+        non_terminal.append(f"baseline ({baseline.status})")
+    if candidate.status in ("queued", "running"):
+        non_terminal.append(f"candidate ({candidate.status})")
+    if non_terminal:
+        warnings.append(
+            f"Comparing non-terminal run(s): {', '.join(non_terminal)}. Results may change."
+        )
 
     base_by_key = {r.case_key: r for r in baseline_results}
     cand_by_key = {r.case_key: r for r in candidate_results}

@@ -117,6 +117,7 @@ class MetricsRegistry:
                 }
 
             return {
+                "metrics_scope": "process_local",
                 "api": {
                     "request_count": total_requests,
                     "error_count": self._api_errors,
@@ -177,6 +178,10 @@ class MetricsRegistry:
                 lines.append(
                     f'agentflow_provider_timeouts_total{{provider="{name}"}} '
                     f"{self._provider_timeouts[name]}"
+                )
+                lines.append(
+                    f'agentflow_provider_latency_ms_avg{{provider="{name}"}} '
+                    f"{self._provider_latency[name].avg_ms()}"
                 )
             lines.extend(
                 [

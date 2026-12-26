@@ -549,6 +549,12 @@ class EvaluationRunService:
         candidate_run_id: UUID,
         score_delta_threshold: float = 0.05,
     ) -> dict[str, Any]:
+        if baseline_run_id == candidate_run_id:
+            raise AppError(
+                "Select two different evaluation runs to compare.",
+                code="self_comparison_not_allowed",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
         baseline = await self.get_run(owner_id=owner_id, run_id=baseline_run_id)
         candidate = await self.get_run(owner_id=owner_id, run_id=candidate_run_id)
         base_results = list(

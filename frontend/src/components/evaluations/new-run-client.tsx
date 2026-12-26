@@ -89,7 +89,11 @@ export function NewRunClient() {
       idempotencyKeyRef.current = null;
       router.push(`/evaluations/runs/${run.id}`);
     } catch (err) {
-      idempotencyKeyRef.current = null;
+      // Retain idempotency key across ambiguous network / 5xx failures so retries stay safe;
+      // clear only on deterministic 4xx rejections.
+      if (err instanceof ApiClientError && err.status >= 400 && err.status < 500) {
+        idempotencyKeyRef.current = null;
+      }
       setError(err instanceof Error ? err.message : "Failed to enqueue evaluation run.");
       setSubmitting(false);
     }
@@ -137,7 +141,10 @@ export function NewRunClient() {
                 <select
                   id="run-agent"
                   value={agentId}
-                  onChange={(e) => setAgentId(e.target.value)}
+                  onChange={(e) => {
+                    idempotencyKeyRef.current = null;
+                    setAgentId(e.target.value);
+                  }}
                   className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
                   required
                 >
@@ -158,7 +165,10 @@ export function NewRunClient() {
                 <select
                   id="run-dataset"
                   value={datasetId}
-                  onChange={(e) => setDatasetId(e.target.value)}
+                  onChange={(e) => {
+                    idempotencyKeyRef.current = null;
+                    setDatasetId(e.target.value);
+                  }}
                   className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
                   required
                 >
@@ -179,7 +189,10 @@ export function NewRunClient() {
                 <select
                   id="run-suite"
                   value={suiteId}
-                  onChange={(e) => setSuiteId(e.target.value)}
+                  onChange={(e) => {
+                    idempotencyKeyRef.current = null;
+                    setSuiteId(e.target.value);
+                  }}
                   className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
                   required
                 >
@@ -200,7 +213,10 @@ export function NewRunClient() {
                 <Input
                   id="run-label"
                   value={label}
-                  onChange={(e) => setLabel(e.target.value)}
+                  onChange={(e) => {
+                    idempotencyKeyRef.current = null;
+                    setLabel(e.target.value);
+                  }}
                   placeholder="e.g., phi3-mini baseline prompt v1"
                   maxLength={120}
                 />

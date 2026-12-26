@@ -80,13 +80,14 @@ export function RunDetailClient({ runId }: { runId: string }) {
     };
   }, [load]);
 
+  const runStatus = run?.status;
   useEffect(() => {
-    if (!run || isTerminalEvalRunStatus(run.status)) return;
+    if (!runStatus || isTerminalEvalRunStatus(runStatus)) return;
     const id = window.setInterval(() => {
       void load();
     }, 2000);
     return () => window.clearInterval(id);
-  }, [run, load]);
+  }, [runStatus, load]);
 
   const handleCancel = async () => {
     setCancelling(true);

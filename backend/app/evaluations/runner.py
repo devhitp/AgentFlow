@@ -451,7 +451,27 @@ class EvaluationRunner:
                     continue
 
                 evaluator = self._registry.get(ev_type)
-                res_dict = evaluator.evaluate(ev_input, ev_cfg, name=ev_name).to_dict()
+                try:
+                    res_dict = evaluator.evaluate(ev_input, ev_cfg, name=ev_name).to_dict()
+                except Exception:
+                    logger.exception(
+                        "Evaluator '%s' raised an unexpected error for case=%s",
+                        ev_name,
+                        case_key,
+                    )
+                    res_dict = {
+                        "evaluator_type": ev_type,
+                        "evaluator_name": ev_name,
+                        "evaluator_version": getattr(evaluator, "version", "unknown"),
+                        "status": "error",
+                        "score": None,
+                        "passed": None,
+                        "reason": f"Evaluator '{ev_name}' failed unexpectedly.",
+                        "evidence": {},
+                        "error_code": "evaluator_runtime_error",
+                        "error_message": f"Evaluator '{ev_name}' raised an unexpected error.",
+                        "duration_ms": 0,
+                    }
                 res_dict["weight"] = ev_weight
                 res_dict["required"] = ev_required
                 evaluator_results.append(res_dict)

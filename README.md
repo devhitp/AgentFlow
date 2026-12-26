@@ -8,7 +8,7 @@ AgentFlow is an AI engineering platform for creating, configuring, executing, mo
 
 ## Current Development Status
 
-**Sprint 10 — Advanced Agent Evaluation & Benchmarking (Implemented; Pending Final Review & Live PG19 Re-run)**
+**Sprint 11 — Production Readiness, Reliability & Engineering Excellence (Implemented; Pending Final Review & Live PG19 Re-run)**
 
 - **Sprint 0:** Monorepo (`frontend/`, `backend/`, `docs/`), FastAPI factory, `GET /health`, Next.js App Router + Tailwind + shadcn/ui shell.
 - **Sprint 1:** SQLAlchemy 2.x async (`asyncpg`), Alembic (`0001_create_users_table`), `User` model, Argon2id hashing, PyJWT access tokens, `/api/v1/auth/*`.
@@ -20,12 +20,11 @@ AgentFlow is an AI engineering platform for creating, configuring, executing, mo
 - **Sprint 7:** Production visual workflow builder (`@xyflow/react`) with custom nodes, lossless bidirectional serialization, DAG pre-validation, bounded undo/redo, and visual execution trace (`0e57358`).
 - **Sprint 8:** Async `202 Accepted` enqueue with `Idempotency-Key`, DB-backed durable queue (`workflow_execution_jobs`), independent worker (`python -m app.worker`), `AsyncSQLAlchemyCheckpointSaver`, `approval` interrupt/resume, cooperative cancel, `/approvals` inbox (`0007`, `3658099`).
 - **Sprint 9:** Hardened DB pool & readiness (`/ready`), structured JSON/console logging with `X-Request-ID`, bounded metrics + Prometheus, `workflow_execution_events`, `worker_heartbeats`, `users.is_admin` (`0008`), `/operations` dashboard, live PostgreSQL 19 integration verification (`5/5` passed, `2c2e724`).
-- **Sprint 10:**
-  - Evaluation schema (`0009_add_evaluation_and_benchmarking`): datasets, cases, suites, runs, case results, and durable `evaluation_jobs` with composite owner-scoped foreign keys and data-safe downgrade preflight.
-  - Deeply immutable configuration and data snapshots (`config_hash`, `data_hash`, UTC-normalized SHA-256) explicitly distinguishing frozen parameters from mutable external references (model weights, KB chunks, memories).
-  - 12 safe deterministic evaluators (`exact_match`, `contains`, `not_contains`, `json_valid`, `json_schema`, `tool_selection`, `tool_arguments`, `latency_budget`, `token_budget`, `workflow_status`, `workflow_reliability`, `rag_groundedness_ref`) plus optional prompt-injection-resistant `LLMJudgeEvaluator` with XML data delimiters, strict JSON Schema output, bounded retries, separate judge telemetry, and `self_judged` warnings.
-  - Isolated execution via `AgentExecutionService.run_agent_isolated()` (zero rows written to `agent_executions` or `agent_execution_tool_calls`), durable `EvaluationJobQueue` polled by `WorkflowWorker`, bounded case concurrency, regression comparison (`/api/v1/evaluations/compare`), and bounded-cardinality evaluation metrics.
-  - Full Next.js App Router UI and 13 HttpOnly cookie BFF routes under `/evaluations` (overview, datasets, dataset detail, suites, new run, run detail with live polling, and regression compare).
+- **Sprint 10:** Evaluation schema (`0009`), deeply immutable config/data snapshots, 12 safe deterministic evaluators + prompt-injection-resistant Ollama judge, isolated `run_agent_isolated()` execution, durable `evaluation_jobs`, regression comparison, 13 BFF routes, `/evaluations` UI (`3ee63f3`).
+- **Sprint 11:**
+  - Hardened remaining evaluation reliability (`F-04`–`F-10`): aligned `judge_max_tokens` (`64..4096`) and strict non-coercing judge JSON parsing; consistent job/worker cancellation telemetry; enum-constrained `status` query filters and server-side self-comparison guard (`400 self_comparison_not_allowed`); non-terminal comparison warnings; per-case evaluator exception isolation (`evaluator_runtime_error`); idempotency-key retention on network/`5xx` retries; accurate `Avg Pass Rate` scope labels; stable polling effect and deep-link loading on `/evaluations/compare`.
+  - Backend reliability: PostgreSQL `FOR UPDATE SKIP LOCKED` and conditional SQLite `UPDATE` in `WorkflowJobQueue.recover_expired_leases()`.
+  - Observability: explicit `metrics_scope: "process_local"` label on in-memory metrics, `agentflow_provider_latency_ms_avg` Prometheus gauge, worker lease-recovery/retry counter wiring, and cross-process DB-backed `evaluation_db` summary inside `/api/v1/operations/metrics`.
 
 > **Worker requirement:** Queued workflow executions **and** evaluation runs require running the independent worker process alongside the API:
 > `cd backend && python -m app.worker`

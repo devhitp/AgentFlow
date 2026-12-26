@@ -280,6 +280,20 @@ class EvaluationJobQueue:
         now = _utc_now()
         code = error_code[:64]
         msg = error_message.strip()[:500]
+
+        parent_run = await self._session.get(EvaluationRun, job.run_id)
+        if parent_run is not None and (
+            parent_run.cancel_requested_at is not None or parent_run.status == "cancelled"
+        ):
+            job.status = "cancelled"
+            job.lease_expires_at = None
+            job.last_error_code = "eval_cancelled"
+            job.last_error_message = "Evaluation run was cancelled; job not retried."
+            job.completed_at = now
+            job.updated_at = now
+            await self._session.commit()
+            return False, job.attempt_count, job.max_attempts
+
         if code not in NON_RETRYABLE_EVAL_ERRORS and job.attempt_count < job.max_attempts:
             delay = compute_backoff_seconds(
                 job.attempt_count,

@@ -11,6 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.metrics import MetricsRegistry
 from app.db.session import DatabaseManager
+from app.models.evaluation_job import EvaluationJob
+from app.models.evaluation_run import EvaluationRun
 from app.models.worker_heartbeat import WorkerHeartbeat, WorkerStatus
 from app.models.workflow_execution import WorkflowExecution
 from app.models.workflow_execution_approval import WorkflowExecutionApproval
@@ -368,10 +370,31 @@ class OperationsService:
             for ex in rows
         ]
 
+    async def get_evaluation_summary(self) -> dict[str, Any]:
+        """Return cross-process DB-backed evaluation run and job queue counts (bounded)."""
+        run_rows = (
+            await self._session.execute(
+                select(EvaluationRun.status, func.count()).group_by(EvaluationRun.status)
+            )
+        ).all()
+        runs_by_status = {str(st): int(cnt) for st, cnt in run_rows}
+        job_rows = (
+            await self._session.execute(
+                select(EvaluationJob.status, func.count()).group_by(EvaluationJob.status)
+            )
+        ).all()
+        jobs_by_status = {str(st): int(cnt) for st, cnt in job_rows}
+        return {
+            "runs_total": sum(runs_by_status.values()),
+            "runs_by_status": runs_by_status,
+            "jobs_by_status": jobs_by_status,
+        }
+
     async def build_metrics_snapshot(self) -> dict[str, Any]:
         base = self._metrics.snapshot()
         base["queue"] = await self.get_queue_summary()
         base["workflows"] = await self.get_execution_analytics()
+        base["evaluation_db"] = await self.get_evaluation_summary()
         workers = await self.list_workers()
         base["workers"] = {
             "total": len(workers),

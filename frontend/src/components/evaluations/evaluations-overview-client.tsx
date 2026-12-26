@@ -165,7 +165,9 @@ export function EvaluationsOverviewClient() {
             </CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-muted-foreground">
-            Across {completedRuns.length} completed run(s)
+            {totalRuns > runs.length
+              ? `Across ${completedRuns.length} of latest ${runs.length} run(s) with metrics`
+              : `Across ${completedRuns.length} run(s) with metrics`}
           </CardContent>
         </Card>
       </div>

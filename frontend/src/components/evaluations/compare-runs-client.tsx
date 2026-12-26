@@ -35,22 +35,38 @@ export function CompareRunsClient() {
   const loadRuns = useCallback(async () => {
     try {
       const res = await evaluationsApi.listRuns({ limit: 50, offset: 0 });
-      setRuns(res.items);
-      setTotalRuns(res.total);
+      const items = [...res.items];
+      const knownIds = new Set(items.map((r) => r.id));
       const params = new URLSearchParams(window.location.search);
       const bParam = params.get("baseline");
       const cParam = params.get("candidate");
-      if (bParam) {
-        setBaselineId(bParam);
-      } else if (res.items[1]) {
-        setBaselineId(res.items[1].id);
-      } else if (res.items[0]) {
-        setBaselineId(res.items[0].id);
+
+      // Fetch deep-linked runs directly if older than the initial 50-item page.
+      for (const deepId of [bParam, cParam]) {
+        if (deepId && !knownIds.has(deepId)) {
+          try {
+            const fetched = await evaluationsApi.getRun(deepId);
+            items.unshift(fetched);
+            knownIds.add(fetched.id);
+          } catch {
+            // Keep graceful selection behavior if the ID does not exist or is unauthorized.
+          }
+        }
       }
-      if (cParam) {
+
+      setRuns(items);
+      setTotalRuns(res.total);
+      const selectedBaseline =
+        bParam && knownIds.has(bParam)
+          ? bParam
+          : items[1]?.id ?? items[0]?.id ?? "";
+      setBaselineId(selectedBaseline);
+      if (cParam && knownIds.has(cParam)) {
         setCandidateId(cParam);
-      } else if (res.items[0] && res.items[0].id !== (bParam ?? res.items[1]?.id)) {
-        setCandidateId(res.items[0].id);
+      } else if (items[0] && items[0].id !== selectedBaseline) {
+        setCandidateId(items[0].id);
+      } else if (items[1] && items[1].id !== selectedBaseline) {
+        setCandidateId(items[1].id);
       }
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 401) {

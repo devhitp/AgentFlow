@@ -306,6 +306,7 @@ class WorkflowWorker:
         done_event = asyncio.Event()
         hb_task = asyncio.create_task(self._eval_heartbeat_loop(job_id, done_event))
         failed = False
+        cancelled_shutdown = False
         try:
             async with self._db.session_factory() as session:
                 job = await session.get(EvaluationJob, job_id)
@@ -338,32 +339,44 @@ class WorkflowWorker:
                     ),
                     metrics=self._metrics,
                 )
-                await runner.execute_run(run_id=run_id)
+                finished_run = await runner.execute_run(run_id=run_id)
 
             async with self._db.session_factory() as session:
                 queue = EvaluationJobQueue(session, policy=self._retry_policy)
-                await queue.complete_job(job_id=job_id, worker_id=self.worker_id)
+                if finished_run.status == "cancelled":
+                    await queue.cancel_jobs_for_run(
+                        run_id=run_id,
+                        reason="Evaluation run was cancelled.",
+                        commit=True,
+                    )
+                else:
+                    await queue.complete_job(job_id=job_id, worker_id=self.worker_id)
         except asyncio.CancelledError:
+            cancelled_shutdown = True
             async with self._db.session_factory() as session:
                 queue = EvaluationJobQueue(session, policy=self._retry_policy)
-                await queue.fail_or_retry_job(
+                requeued, _, _ = await queue.fail_or_retry_job(
                     job_id=job_id,
                     worker_id=self.worker_id,
                     error_code="worker_shutdown_cancelled",
                     error_message="Worker shutdown interrupted evaluation job; requeued for retry.",
                 )
+                if requeued:
+                    self._metrics.inc_queue_retry()
             raise
         except Exception:
             failed = True
             logger.exception("Evaluation job failed job=%s", job_id)
             async with self._db.session_factory() as session:
                 queue = EvaluationJobQueue(session, policy=self._retry_policy)
-                await queue.fail_or_retry_job(
+                requeued, _, _ = await queue.fail_or_retry_job(
                     job_id=job_id,
                     worker_id=self.worker_id,
                     error_code="eval_worker_error",
                     error_message="An unexpected error occurred while executing evaluation job.",
                 )
+                if requeued:
+                    self._metrics.inc_queue_retry()
         finally:
             done_event.set()
             hb_task.cancel()
@@ -371,7 +384,7 @@ class WorkflowWorker:
                 await hb_task
             await self._beat(
                 status="idle",
-                inc_processed=0 if failed else 1,
+                inc_processed=0 if (failed or cancelled_shutdown) else 1,
                 inc_failed=1 if failed else 0,
             )
 
@@ -425,6 +438,7 @@ class WorkflowWorker:
                     queue = WorkflowJobQueue(session, policy=self._retry_policy)
                     requeued, failed = await queue.recover_expired_leases()
                     if requeued or failed:
+                        self._metrics.inc_lease_recovery(requeued + failed)
                         logger.info(
                             "Recovered expired workflow leases requeued=%d failed=%d",
                             requeued,
@@ -433,6 +447,7 @@ class WorkflowWorker:
                     eval_queue = EvaluationJobQueue(session, policy=self._retry_policy)
                     ev_requeued, ev_failed = await eval_queue.recover_expired_leases()
                     if ev_requeued or ev_failed:
+                        self._metrics.inc_lease_recovery(ev_requeued + ev_failed)
                         logger.info(
                             "Recovered expired eval leases requeued=%d failed=%d",
                             ev_requeued,

@@ -98,6 +98,7 @@ pytest -v               # Full suite: unit/API tests stay on isolated SQLite; po
 - Grant global `/api/v1/operations/{queue,workers,metrics}` access via `users.is_admin=true` or `AGENTFLOW_ADMIN_EMAILS=ops@example.com`. Leave empty for fail-closed default.
 - Check liveness via `GET /health` (or `/api/v1/health`) and dependency readiness via `GET /ready` (or `/api/v1/ready`).
 - View operational analytics and recent events in the frontend at `http://localhost:3000/operations`.
+- In `/api/v1/operations/metrics`, in-memory counters carry `"metrics_scope": "process_local"` (API and worker processes maintain independent counters), while `queue`, `workflows`, `workers`, and `evaluation_db` are queried live from PostgreSQL.
 
 ### Evaluation Configuration (`backend/app/core/config.py`)
 

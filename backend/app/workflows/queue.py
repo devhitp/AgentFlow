@@ -379,44 +379,106 @@ class WorkflowJobQueue:
     async def recover_expired_leases(self) -> tuple[int, int]:
         """Inspect expired leases and either re-queue eligible jobs or permanently fail them.
 
+        Uses `FOR UPDATE SKIP LOCKED` on PostgreSQL and conditional UPDATEs on SQLite so
+        concurrent workers cannot race on the same expired lease.
         Returns `(requeued_count, failed_count)`.
         """
         now = _utc_now()
-        stmt = select(WorkflowExecutionJob).where(
+        expired_filter = and_(
             WorkflowExecutionJob.status.in_(("claimed", "running")),
             WorkflowExecutionJob.lease_expires_at.is_not(None),
             WorkflowExecutionJob.lease_expires_at < now,
         )
-        expired_jobs = list((await self._session.execute(stmt)).scalars().all())
         requeued = 0
         failed = 0
 
-        for job in expired_jobs:
-            if job.attempt_count < job.max_attempts:
+        if self._is_postgres():
+            stmt = (
+                select(WorkflowExecutionJob)
+                .where(expired_filter)
+                .order_by(asc(WorkflowExecutionJob.lease_expires_at))
+                .with_for_update(skip_locked=True)
+            )
+            expired_jobs = list((await self._session.execute(stmt)).scalars().all())
+            for job in expired_jobs:
+                if job.attempt_count < job.max_attempts:
+                    delay = compute_backoff_seconds(
+                        job.attempt_count,
+                        base_seconds=self._policy.retry_base_seconds,
+                        max_seconds=self._policy.retry_max_seconds,
+                    )
+                    job.status = "queued"
+                    job.worker_id = None
+                    job.lease_expires_at = None
+                    job.available_at = now + timedelta(seconds=delay)
+                    job.last_error_code = "worker_lease_expired"
+                    job.last_error_message = "Worker lease expired; job requeued for recovery."
+                    job.updated_at = now
+                    requeued += 1
+                else:
+                    job.status = "failed"
+                    job.lease_expires_at = None
+                    job.last_error_code = "worker_recovery_exhausted"
+                    job.last_error_message = (
+                        "Worker lease expired and maximum recovery attempts were exhausted."
+                    )
+                    job.completed_at = now
+                    job.updated_at = now
+                    failed += 1
+            if expired_jobs:
+                await self._session.commit()
+            return requeued, failed
+
+        candidate_rows = (
+            await self._session.execute(
+                select(
+                    WorkflowExecutionJob.id,
+                    WorkflowExecutionJob.attempt_count,
+                    WorkflowExecutionJob.max_attempts,
+                )
+                .where(expired_filter)
+                .order_by(asc(WorkflowExecutionJob.lease_expires_at))
+            )
+        ).all()
+        for job_id, attempt_count, max_attempts in candidate_rows:
+            if attempt_count < max_attempts:
                 delay = compute_backoff_seconds(
-                    job.attempt_count,
+                    attempt_count,
                     base_seconds=self._policy.retry_base_seconds,
                     max_seconds=self._policy.retry_max_seconds,
                 )
-                job.status = "queued"
-                job.worker_id = None
-                job.lease_expires_at = None
-                job.available_at = now + timedelta(seconds=delay)
-                job.last_error_code = "worker_lease_expired"
-                job.last_error_message = "Worker lease expired; job requeued for recovery."
-                job.updated_at = now
-                requeued += 1
-            else:
-                job.status = "failed"
-                job.lease_expires_at = None
-                job.last_error_code = "worker_recovery_exhausted"
-                job.last_error_message = (
-                    "Worker lease expired and maximum recovery attempts were exhausted."
+                res = await self._session.execute(
+                    update(WorkflowExecutionJob)
+                    .where(WorkflowExecutionJob.id == job_id, expired_filter)
+                    .values(
+                        status="queued",
+                        worker_id=None,
+                        lease_expires_at=None,
+                        available_at=now + timedelta(seconds=delay),
+                        last_error_code="worker_lease_expired",
+                        last_error_message="Worker lease expired; job requeued for recovery.",
+                        updated_at=now,
+                    )
                 )
-                job.completed_at = now
-                job.updated_at = now
-                failed += 1
-
-        if expired_jobs:
+                if res.rowcount == 1:
+                    requeued += 1
+            else:
+                res = await self._session.execute(
+                    update(WorkflowExecutionJob)
+                    .where(WorkflowExecutionJob.id == job_id, expired_filter)
+                    .values(
+                        status="failed",
+                        lease_expires_at=None,
+                        last_error_code="worker_recovery_exhausted",
+                        last_error_message=(
+                            "Worker lease expired and maximum recovery attempts were exhausted."
+                        ),
+                        completed_at=now,
+                        updated_at=now,
+                    )
+                )
+                if res.rowcount == 1:
+                    failed += 1
+        if requeued or failed:
             await self._session.commit()
         return requeued, failed

@@ -1346,3 +1346,256 @@ async def test_f03_retryable_result_replacement_across_early_returns(tmp_path: P
             assert r3_rows[0].error_code == "workflow_eval_unsupported"
     finally:
         await manager.dispose()
+
+
+def test_s11_f04_f06_strict_judge_json_and_max_tokens() -> None:
+    from app.evaluations.evaluators.llm_judge import parse_judge_json
+
+    with pytest.raises(ValidationError):
+        EvaluationSuiteCreate(
+            name="Too small",
+            evaluators=[EvaluatorConfig(evaluator_type="llm_judge")],
+            judge_provider="ollama",
+            judge_model="phi3:mini",
+            judge_max_tokens=16,
+        )
+    with pytest.raises(ValidationError):
+        EvaluationSuiteCreate(
+            name="Too large",
+            evaluators=[EvaluatorConfig(evaluator_type="llm_judge")],
+            judge_provider="ollama",
+            judge_model="phi3:mini",
+            judge_max_tokens=8000,
+        )
+    with pytest.raises(ValueError, match="not boolean"):
+        parse_judge_json('{"score": true, "passed": true, "reasoning": "ok", "evidence": []}')
+    with pytest.raises(ValueError, match="list of strings"):
+        parse_judge_json('{"score": 1.0, "passed": true, "reasoning": "ok", "evidence": [123]}')
+    with pytest.raises(ValueError, match="must be a string"):
+        parse_judge_json('{"score": 1.0, "passed": true, "reasoning": 42, "evidence": []}')
+
+
+@pytest.mark.asyncio
+async def test_s11_f05_f06_f07_observability_and_error_isolation(tmp_path: Path) -> None:
+    from app.evaluations.evaluators.registry import create_default_evaluator_registry
+    from app.models import Agent
+    from app.services.operations_service import OperationsService
+    from app.workflows.queue import WorkflowJobQueue
+
+    db_file = tmp_path / "s11_reliability.db"
+    settings = _make_settings(f"sqlite+aiosqlite:///{db_file.as_posix()}")
+    manager = DatabaseManager(settings)
+    async with manager.engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    provider = _StubProvider(reply="Paris")
+    app = create_app(settings=settings, providers={"ollama": provider})
+    await app.state.db.dispose()
+    app.state.db = manager
+
+    try:
+        # F-06: invalid status query returns 422; self-comparison returns 400.
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            hdr = await _auth_header(client, "s11@example.com")
+            bad_runs = await client.get("/api/v1/evaluations/runs?status=bogus", headers=hdr)
+            assert bad_runs.status_code == 422
+
+            dummy_id = str(uuid4())
+            bad_cmp = await client.post(
+                "/api/v1/evaluations/compare",
+                headers=hdr,
+                json={"baseline_run_id": dummy_id, "candidate_run_id": dummy_id},
+            )
+            assert bad_cmp.status_code == 400
+            assert bad_cmp.json()["error"]["code"] == "self_comparison_not_allowed"
+
+        # F-05: fail_or_retry_job cancels instead of retrying when parent run is cancelled.
+        async with manager.session_factory() as s:
+            u = User(email="s11-cancel@example.com", hashed_password="x", is_active=True)
+            s.add(u)
+            await s.flush()
+            agent = Agent(
+                owner_id=u.id,
+                name="S11 Agent",
+                system_prompt="Brief.",
+                provider="ollama",
+                model_name="phi3:mini",
+                temperature=0.0,
+                max_tokens=64,
+                is_active=True,
+            )
+            s.add(agent)
+            await s.flush()
+            run_cx = EvaluationRun(
+                owner_id=u.id,
+                target_type="agent",
+                target_id=agent.id,
+                config_snapshot_json={},
+                data_snapshot_json={"cases": []},
+                snapshot_meta_json={},
+                config_hash="a" * 64,
+                data_hash="b" * 64,
+                status="running",
+                cancel_requested_at=datetime.now(UTC),
+            )
+            s.add(run_cx)
+            await s.flush()
+            j_cx = EvaluationJob(
+                run_id=run_cx.id,
+                owner_id=u.id,
+                status="running",
+                worker_id="w-cx",
+                attempt_count=1,
+                max_attempts=3,
+            )
+            s.add(j_cx)
+            await s.commit()
+            u_id, a_id, j_cx_id = u.id, agent.id, j_cx.id
+
+        async with manager.session_factory() as s:
+            q = EvaluationJobQueue(
+                s, policy=RetryPolicyConfig(lease_duration_seconds=30.0, max_attempts=3)
+            )
+            requeued, _, _ = await q.fail_or_retry_job(
+                job_id=j_cx_id,
+                worker_id="w-cx",
+                error_code="worker_shutdown_cancelled",
+                error_message="shutdown",
+            )
+            assert requeued is False
+            j_after = await s.get(EvaluationJob, j_cx_id)
+            assert j_after is not None and j_after.status == "cancelled"
+
+        # F-07: unexpected evaluator exception isolates cleanly per case.
+        class _BoomEvaluator:
+            evaluator_type = "boom_eval"
+            version = "1.0.0"
+            description = "boom"
+            deterministic = True
+
+            def config_schema(self):
+                return {}
+
+            def evaluate(self, _data, _config, *, name=None):
+                raise RuntimeError("boom inside evaluator")
+
+        reg = create_default_evaluator_registry()
+        reg.register(_BoomEvaluator())
+
+        def _exec_factory(session):
+            agent_svc = AgentService(session=session)
+            treg = create_default_registry()
+            return AgentExecutionService(
+                session=session,
+                agent_service=agent_svc,
+                providers={"ollama": provider},
+                tool_binding_service=ToolBindingService(
+                    session=session, agent_service=agent_svc, registry=treg
+                ),
+                tool_registry=treg,
+                tool_executor=ToolExecutor(treg),
+            )
+
+        async with manager.session_factory() as s:
+            r_boom = EvaluationRun(
+                owner_id=u_id,
+                target_type="agent",
+                target_id=a_id,
+                config_snapshot_json={
+                    "target": {"model_name": "phi3:mini"},
+                    "suite": {
+                        "evaluators": [
+                            {"evaluator_type": "boom_eval", "weight": 1.0},
+                            {"evaluator_type": "contains", "weight": 1.0},
+                        ],
+                        "thresholds": {"min_case_score": 0.5},
+                    },
+                },
+                data_snapshot_json={
+                    "cases": [
+                        {"case_key": "c1", "input_message": "cap?", "expected_output": "Paris"}
+                    ]
+                },
+                snapshot_meta_json={},
+                config_hash="c" * 64,
+                data_hash="d" * 64,
+                status="queued",
+            )
+            s.add(r_boom)
+            await s.commit()
+            r_boom_id = r_boom.id
+
+        runner = EvaluationRunner(
+            session_factory=manager.session_factory,
+            agent_exec_service_factory=_exec_factory,
+            providers={"ollama": provider},
+            evaluator_registry=reg,
+            limits=EvaluationRunLimits(case_timeout_seconds=5.0),
+        )
+        out = await runner.execute_run(run_id=r_boom_id)
+        assert out.status == "succeeded"
+        async with manager.session_factory() as s:
+            row = (
+                await s.execute(
+                    select(EvaluationCaseResult).where(EvaluationCaseResult.run_id == r_boom_id)
+                )
+            ).scalar_one()
+            assert row.evaluator_results_json is not None
+            boom_res = next(
+                e for e in row.evaluator_results_json if e["evaluator_type"] == "boom_eval"
+            )
+            assert boom_res["status"] == "error"
+            assert boom_res["error_code"] == "evaluator_runtime_error"
+
+            # Phase 3: Metrics snapshot includes process_local label & DB-backed evaluation_db.
+            ops = OperationsService(session=s, db_manager=manager, metrics=MetricsRegistry())
+            snap = await ops.build_metrics_snapshot()
+            assert snap["metrics_scope"] == "process_local"
+            assert snap["evaluation_db"]["runs_total"] >= 2
+            prom = MetricsRegistry()
+            prom.observe_provider_call(provider="ollama", duration_ms=12.5)
+            assert 'agentflow_provider_latency_ms_avg{provider="ollama"} 12.5' in (
+                prom.render_prometheus()
+            )
+
+        # Phase 2: WorkflowJobQueue expired lease recovery SQLite conditional path.
+        async with manager.session_factory() as s:
+            from app.models import Workflow, WorkflowExecution, WorkflowExecutionJob
+
+            wf = Workflow(owner_id=u_id, name="WF Rec", is_active=True)
+            s.add(wf)
+            await s.flush()
+            ex = WorkflowExecution(
+                workflow_id=wf.id,
+                owner_id=u_id,
+                status="running",
+                input_json={"message": "hi"},
+                total_nodes=1,
+                completed_nodes=0,
+            )
+            s.add(ex)
+            await s.flush()
+            wf_job = WorkflowExecutionJob(
+                workflow_execution_id=ex.id,
+                owner_id=u_id,
+                job_type="start",
+                status="running",
+                worker_id="dead-wf-worker",
+                attempt_count=1,
+                max_attempts=3,
+                lease_expires_at=datetime.now(UTC) - timedelta(seconds=10),
+            )
+            s.add(wf_job)
+            await s.commit()
+            wf_job_id = wf_job.id
+
+        async with manager.session_factory() as s:
+            wq = WorkflowJobQueue(
+                s, policy=RetryPolicyConfig(lease_duration_seconds=30.0, max_attempts=3)
+            )
+            requeued_wf, failed_wf = await wq.recover_expired_leases()
+            assert (requeued_wf, failed_wf) == (1, 0)
+            refreshed_wf = await s.get(WorkflowExecutionJob, wf_job_id)
+            assert refreshed_wf is not None and refreshed_wf.status == "queued"
+    finally:
+        await manager.dispose()

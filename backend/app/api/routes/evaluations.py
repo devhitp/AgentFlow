@@ -33,6 +33,8 @@ from app.evaluations.schemas import (
     EvaluationSuiteUpdate,
     validate_idempotency_key_value,
 )
+from app.models.evaluation_case_result import EvalCaseResultStatus
+from app.models.evaluation_run import EvalRunStatus
 
 router = APIRouter(prefix="/evaluations", tags=["evaluations"])
 
@@ -404,7 +406,7 @@ async def list_runs(
     service: EvaluationRunServiceDep,
     target_id: UUID | None = None,
     dataset_id: UUID | None = None,
-    run_status: str | None = Query(default=None, alias="status"),
+    run_status: Annotated[EvalRunStatus | None, Query(alias="status")] = None,
     limit: int = Query(default=DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
     offset: int = Query(default=0, ge=0),
 ) -> RunListResponse:
@@ -447,7 +449,7 @@ async def list_run_results(
     run_id: UUID,
     current_user: CurrentUser,
     service: EvaluationRunServiceDep,
-    case_status: str | None = Query(default=None, alias="status"),
+    case_status: Annotated[EvalCaseResultStatus | None, Query(alias="status")] = None,
     passed: bool | None = None,
     category: str | None = None,
     limit: int = Query(default=100, ge=1, le=200),

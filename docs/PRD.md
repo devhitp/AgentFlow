@@ -76,8 +76,12 @@ AgentFlow is an AI Agent Management and Orchestration Platform for developers an
 - **FR-10.7:** Full `/evaluations` frontend UI (overview, datasets, cases, suites, new run, live-polling run detail, and comparison view) over 13 HttpOnly cookie BFF routes.
 - **Intentional Deferrals:** Unbounded Python `regex_match` evaluator (ReDoS risk) and isolated workflow evaluation execution (`400 workflow_eval_unsupported`).
 
-## 3. Planned Capabilities (Sprint 11)
-- Auth hardening (refresh-token rotation, workspaces, RBAC), SSE streaming traces, Docker packaging, CI pipeline, and v1.0 release hardening.
+## 3. Sprint 11 — Production Readiness & Reliability
+- **FR-11.1:** Strict judge output parsing (no silent coercion) and consistent `judge_max_tokens` (`64..4096`) bounds across schema, UI, and runtime.
+- **FR-11.2:** Concurrency-safe expired-lease recovery (`FOR UPDATE SKIP LOCKED` on PostgreSQL) across both workflow and evaluation durable queues.
+- **FR-11.3:** Consistent job/worker cancellation telemetry, enum-constrained `status` query filters, server-side self-comparison rejection, and per-case evaluator exception isolation.
+- **FR-11.4:** Cross-process DB-backed `evaluation_db` summary in `/api/v1/operations/metrics`, explicit `metrics_scope: "process_local"` labeling, provider latency Prometheus gauge, and worker lease-recovery counter wiring.
+- **FR-11.5:** Frontend retry-safe `Idempotency-Key` retention on network/`5xx` errors, explicit `Avg Pass Rate` scope labels, stable polling intervals, and deep-linked comparison loading.
 
 ## 4. Non-Functional & Security Requirements
 - Strict owner scoping on every workflow, agent, and execution endpoint (uniform `404`).

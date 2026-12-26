@@ -147,12 +147,20 @@ def parse_judge_json(raw: str) -> JudgeStructuredOutput:
     decoded = json.loads(cleaned, parse_constant=_reject_constant)
     if not isinstance(decoded, dict):
         raise ValueError("Judge response must be a JSON object")
-    if isinstance(decoded.get("reasoning"), str):
-        decoded["reasoning"] = decoded["reasoning"].strip()[:MAX_JUDGE_REASONING_CHARS]
-    if isinstance(decoded.get("evidence"), list):
-        decoded["evidence"] = [
-            str(item)[:300] for item in decoded["evidence"][:MAX_JUDGE_EVIDENCE_ITEMS]
-        ]
+    if isinstance(decoded.get("score"), bool):
+        raise ValueError("Judge 'score' must be a number, not boolean")
+    if not isinstance(decoded.get("passed"), bool):
+        raise ValueError("Judge 'passed' must be a boolean")
+    if not isinstance(decoded.get("reasoning"), str):
+        raise ValueError("Judge 'reasoning' must be a string")
+    decoded["reasoning"] = decoded["reasoning"].strip()[:MAX_JUDGE_REASONING_CHARS]
+    evidence_raw = decoded.get("evidence")
+    if evidence_raw is not None:
+        if not isinstance(evidence_raw, list) or not all(
+            isinstance(item, str) for item in evidence_raw
+        ):
+            raise ValueError("Judge 'evidence' must be a list of strings")
+        decoded["evidence"] = [item[:300] for item in evidence_raw[:MAX_JUDGE_EVIDENCE_ITEMS]]
     return JudgeStructuredOutput.model_validate(decoded)
 
 

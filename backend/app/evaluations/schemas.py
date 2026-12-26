@@ -216,7 +216,7 @@ class EvaluationSuiteCreate(_StrictModel):
     judge_provider: str | None = Field(default=None, max_length=32)
     judge_model: str | None = Field(default=None, min_length=1, max_length=120)
     judge_temperature: float | None = Field(default=None, ge=0.0, le=2.0)
-    judge_max_tokens: int | None = Field(default=None, ge=1, le=8192)
+    judge_max_tokens: int | None = Field(default=None, ge=64, le=4096)
 
     @field_validator("judge_provider")
     @classmethod
@@ -263,7 +263,7 @@ class EvaluationSuiteUpdate(_StrictModel):
     judge_provider: str | None = Field(default=None, max_length=32)
     judge_model: str | None = Field(default=None, min_length=1, max_length=120)
     judge_temperature: float | None = Field(default=None, ge=0.0, le=2.0)
-    judge_max_tokens: int | None = Field(default=None, ge=1, le=8192)
+    judge_max_tokens: int | None = Field(default=None, ge=64, le=4096)
 
     @field_validator("judge_provider")
     @classmethod
