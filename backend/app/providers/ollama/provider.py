@@ -173,6 +173,7 @@ class OllamaProvider:
                 num_predict=request.max_tokens,
             ),
             tools=ollama_tools,
+            format=request.response_format,
         )
         result = await self._client.chat(payload)
         tool_calls = _parse_tool_calls(result.message.tool_calls)

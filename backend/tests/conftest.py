@@ -41,10 +41,15 @@ def build_test_settings(database_url: str) -> Settings:
 
 @pytest.fixture
 def test_database_url(tmp_path: Path) -> str:
-    """Use AGENTFLOW_TEST_DATABASE_URL if provided (e.g., PostgreSQL), else isolated SQLite."""
-    configured = os.environ.get("AGENTFLOW_TEST_DATABASE_URL")
-    if configured:
-        return configured
+    """Return an isolated per-test SQLite database URL for ordinary backend tests.
+
+    Live PostgreSQL integration tests in ``test_postgres_integration.py`` opt into
+    ``AGENTFLOW_TEST_DATABASE_URL`` directly (strictly guarded to ``agentflow_test``)
+    and manage schema lifecycle through Alembic. Keeping ordinary ``db_manager``
+    fixtures on per-test SQLite prevents ``Base.metadata.drop_all()`` from drifting
+    ``alembic_version`` or running SQLite-specific test vectors/assertions against
+    PostgreSQL when ``AGENTFLOW_TEST_DATABASE_URL`` is exported in the shell.
+    """
     db_file = tmp_path / "test_agentflow.db"
     return f"sqlite+aiosqlite:///{db_file.as_posix()}"
 

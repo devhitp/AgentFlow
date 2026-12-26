@@ -45,6 +45,11 @@ class MetricsRegistry:
         self._queue_retries = 0
         self._queue_lease_recoveries = 0
 
+        self._eval_runs: dict[str, int] = defaultdict(int)
+        self._eval_cases: dict[str, int] = defaultdict(int)
+        self._eval_judge_errors = 0
+        self._eval_run_latency = _LatencyStats()
+
     def observe_api_request(self, *, method: str, status_code: int, duration_ms: float) -> None:
         bounded_method = method.upper() if method else "UNKNOWN"
         status_bucket = _status_class(status_code)
@@ -79,6 +84,21 @@ class MetricsRegistry:
         with self._lock:
             self._queue_lease_recoveries += count
 
+    def observe_eval_run(self, *, status: str, duration_ms: float) -> None:
+        bounded = status.lower()[:24]
+        with self._lock:
+            self._eval_runs[bounded] += 1
+            self._eval_run_latency.observe(duration_ms)
+
+    def observe_eval_case(self, *, status: str) -> None:
+        bounded = status.lower()[:24]
+        with self._lock:
+            self._eval_cases[bounded] += 1
+
+    def inc_eval_judge_error(self, count: int = 1) -> None:
+        with self._lock:
+            self._eval_judge_errors += count
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             status_dist: dict[str, int] = defaultdict(int)
@@ -108,6 +128,12 @@ class MetricsRegistry:
                 "queue_counters": {
                     "retries_scheduled": self._queue_retries,
                     "leases_recovered": self._queue_lease_recoveries,
+                },
+                "evaluations": {
+                    "runs_by_status": dict(self._eval_runs),
+                    "cases_by_status": dict(self._eval_cases),
+                    "judge_errors": self._eval_judge_errors,
+                    "avg_run_duration_ms": self._eval_run_latency.avg_ms(),
                 },
             }
 
@@ -152,4 +178,18 @@ class MetricsRegistry:
                     f'agentflow_provider_timeouts_total{{provider="{name}"}} '
                     f"{self._provider_timeouts[name]}"
                 )
+            lines.extend(
+                [
+                    "# HELP agentflow_eval_judge_errors_total Total LLM judge errors.",
+                    "# TYPE agentflow_eval_judge_errors_total counter",
+                    f"agentflow_eval_judge_errors_total {self._eval_judge_errors}",
+                    "# HELP agentflow_eval_run_duration_ms_avg Average evaluation run duration.",
+                    "# TYPE agentflow_eval_run_duration_ms_avg gauge",
+                    f"agentflow_eval_run_duration_ms_avg {self._eval_run_latency.avg_ms()}",
+                ]
+            )
+            for st in sorted(self._eval_runs):
+                lines.append(f'agentflow_eval_runs_total{{status="{st}"}} {self._eval_runs[st]}')
+            for st in sorted(self._eval_cases):
+                lines.append(f'agentflow_eval_cases_total{{status="{st}"}} {self._eval_cases[st]}')
         return "\n".join(lines) + "\n"

@@ -59,8 +59,7 @@ export const NAVIGATION_SECTIONS: NavSection[] = [
         label: "Evaluations",
         href: "/evaluations",
         icon: "flask-conical",
-        status: "planned",
-        plannedSprint: "S9",
+        status: "active",
       },
     ],
   },
@@ -122,5 +121,12 @@ export const PLATFORM_READINESS_ITEMS: ReadinessItem[] = [
     detail: "Stateful DAG workflows, conditional routing & step persistence",
     state: "ready",
     stageLabel: "Sprint 5",
+  },
+  {
+    id: "evaluations",
+    name: "Evaluation & Benchmarking",
+    detail: "Isolated agent evaluations, deterministic & judge scoring, regression diffs",
+    state: "ready",
+    stageLabel: "Sprint 10",
   },
 ];

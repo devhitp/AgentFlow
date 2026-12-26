@@ -64,10 +64,20 @@ AgentFlow is an AI Agent Management and Orchestration Platform for developers an
 - **FR-9.5:** Separated liveness (`/health`, `/api/v1/health`) and readiness (`/ready`, `/api/v1/ready`) endpoints where provider/worker outages degrade without marking the API unready.
 - **FR-9.6:** Bounded-cardinality operational metrics (JSON + Prometheus exposition format) and fail-closed admin authorization (`users.is_admin` or `AGENTFLOW_ADMIN_EMAILS`).
 - **FR-9.7:** Frontend `/operations` dashboard for readiness, owner-scoped execution analytics, events, failures, and admin-only global queue/worker telemetry.
-- **FR-9.8:** Separately selectable `@pytest.mark.postgres` live PostgreSQL integration suite (execution currently pending/blocked without local PostgreSQL).
+- **FR-9.8:** Separately selectable `@pytest.mark.postgres` live PostgreSQL 19 integration suite (Sprint 9 verified `5/5` passed, `2c2e724`).
 
-## 3. Planned Capabilities (Sprint 10–11)
-- Evaluation datasets & regression suite, auth hardening (refresh-token rotation, workspaces, RBAC), SSE streaming traces, and Docker packaging.
+### Sprint 10 — Advanced Agent Evaluation & Benchmarking
+- **FR-10.1:** Versioned owner-scoped evaluation datasets, benchmark cases, and reusable evaluation suites (`0009_add_evaluation_and_benchmarking`) with composite owner-scoped foreign keys.
+- **FR-10.2:** Deeply immutable configuration and data snapshots (`config_hash`, `data_hash`) documenting exact reproducibility guarantees vs mutable external dependencies.
+- **FR-10.3:** 12 allowlisted deterministic evaluators (`exact_match`, `contains`, `not_contains`, `json_valid`, `json_schema`, `tool_selection`, `tool_arguments`, `latency_budget`, `token_budget`, `workflow_status`, `workflow_reliability`, `rag_groundedness_ref`) without `eval`/`exec` or unsafe regex.
+- **FR-10.4:** Optional prompt-injection-resistant `LLMJudgeEvaluator` via local Ollama with XML data delimiters, strict JSON Schema validation, bounded retries, separate token/latency telemetry, and `self_judged` warnings.
+- **FR-10.5:** Completely isolated agent execution (`run_agent_isolated()`) producing zero rows in `agent_executions` or `agent_execution_tool_calls`, queued atomically in `evaluation_jobs` and processed by `WorkflowWorker`.
+- **FR-10.6:** Regression comparison engine detecting compatibility mismatches, sample-size caveats (`< 20` cases), evaluator/case deltas, latency shifts, and overall verdicts (`improved`/`neutral`/`regressed`/`incompatible`).
+- **FR-10.7:** Full `/evaluations` frontend UI (overview, datasets, cases, suites, new run, live-polling run detail, and comparison view) over 13 HttpOnly cookie BFF routes.
+- **Intentional Deferrals:** Unbounded Python `regex_match` evaluator (ReDoS risk) and isolated workflow evaluation execution (`400 workflow_eval_unsupported`).
+
+## 3. Planned Capabilities (Sprint 11)
+- Auth hardening (refresh-token rotation, workspaces, RBAC), SSE streaming traces, Docker packaging, CI pipeline, and v1.0 release hardening.
 
 ## 4. Non-Functional & Security Requirements
 - Strict owner scoping on every workflow, agent, and execution endpoint (uniform `404`).

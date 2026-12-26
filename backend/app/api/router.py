@@ -8,6 +8,7 @@ from app.api.routes import (
     agents,
     approvals,
     auth,
+    evaluations,
     executions,
     health,
     knowledge,
@@ -32,5 +33,6 @@ v1_router.include_router(memory.router)
 v1_router.include_router(executions.router)
 v1_router.include_router(workflows.router)
 v1_router.include_router(approvals.router)
+v1_router.include_router(evaluations.router)
 v1_router.include_router(operations.router)
 api_router.include_router(v1_router)

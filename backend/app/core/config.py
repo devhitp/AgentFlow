@@ -60,6 +60,15 @@ class Settings(BaseSettings):
     require_pgvector_for_readiness: bool = False
     admin_emails: Annotated[list[str], NoDecode] = Field(default_factory=list)
 
+    # Evaluation & Benchmarking Limits (Sprint 10)
+    eval_max_cases_per_run: int = Field(default=100, ge=1, le=100)
+    eval_case_concurrency: int = Field(default=1, ge=1, le=8)
+    eval_case_timeout_seconds: float = Field(default=120.0, ge=1.0, le=600.0)
+    eval_run_timeout_seconds: float = Field(default=1800.0, ge=10.0, le=7200.0)
+    eval_judge_max_retries: int = Field(default=1, ge=0, le=1)
+    eval_max_input_bytes: int = Field(default=16384, ge=256, le=65536)
+    eval_max_output_bytes: int = Field(default=32768, ge=256, le=262144)
+
     # Authentication (JWT)
     jwt_secret_key: SecretStr = Field(
         description="Secret key used to sign and verify JWT access tokens."
@@ -229,6 +238,10 @@ class Settings(BaseSettings):
             schemes = ", ".join(allowed)
             raise ValueError(f"AGENTFLOW_DATABASE_URL must start with one of: {schemes}")
         self.database_url = url
+        if self.eval_run_timeout_seconds < self.eval_case_timeout_seconds:
+            raise ValueError(
+                "AGENTFLOW_EVAL_RUN_TIMEOUT_SECONDS must be >= AGENTFLOW_EVAL_CASE_TIMEOUT_SECONDS"
+            )
         return self
 
 

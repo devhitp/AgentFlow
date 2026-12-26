@@ -197,5 +197,41 @@
 | `GET` | `/api/v1/operations/metrics` | Admin (`403`) | JSON snapshot or `?format=prometheus` text |
 
 ### Verification Boundary
-- Unit/API tests and offline PostgreSQL DDL cover `0001`–`0008`.
-- Live PostgreSQL verification (`backend/tests/test_postgres_integration.py`, `@pytest.mark.postgres`) remains **pending/blocked** until executed against a running PostgreSQL + `pgvector` instance.
+- Unit/API tests and offline PostgreSQL DDL cover `0001`–`0009`.
+- Sprint 9 live PostgreSQL 19 verification passed `5/5` (`2c2e724`). Sprint 10 adds 3 additional `@pytest.mark.postgres` tests (`8` total) covering migration `0009` composite FKs, concurrent `evaluation_jobs` claiming, and concurrent expired-lease recovery.
+
+## 11. Agent Evaluation & Benchmarking (Sprint 10)
+
+### Schema (Migration `0009_add_evaluation_and_benchmarking`)
+- `evaluation_datasets`, `evaluation_cases`, `evaluation_suites`, `evaluation_runs`, `evaluation_case_results`, and `evaluation_jobs`.
+- Enforces composite owner-scoped foreign keys at the database layer so cross-owner dataset, suite, run, and case links are rejected by PostgreSQL itself.
+- Uses PostgreSQL 15+ column-list `ON DELETE SET NULL (<col>)` to preserve historical run records when deleting datasets/suites/cases. Because SQLite lacks column-list `SET NULL`, `EvaluationDatasetService` and `EvaluationSuiteService` explicitly detach nullable historical foreign keys prior to deletion.
+- Includes a data-safe downgrade preflight (guarded against `--sql` offline DDL mode).
+
+### Reproducibility & Immutable Snapshots (`backend/app/evaluations/snapshot.py`)
+- Separates **configuration snapshot** (`config_hash`: agent parameters, tool schemas/versions, suite evaluators, thresholds, judge config, KB/memory refs) from **data snapshot** (`data_hash`: frozen test cases and expected outputs).
+- Deeply immutable via `MappingProxyType` / `tuple` containers and canonical UTC-normalized JSON SHA-256 (`allow_nan=False`).
+- Explicitly records `reproducibility_level` (`config_and_data_frozen` vs `reference_backed_mutable`), mutable dependencies (Ollama model weights, external KB document chunks, memory content), and limitations.
+
+### Execution Isolation, Evaluators & Queue
+- **Isolated execution:** `AgentExecutionService.run_agent_isolated()` executes the exact same bounded tool/RAG/memory loop as `run_agent()` while persisting **zero rows** to `agent_executions` or `agent_execution_tool_calls`.
+- **Workflow evaluation guard:** `target_type="workflow"` requests are explicitly rejected with `400 workflow_eval_unsupported` until an isolated workflow execution path exists without polluting `workflow_executions` or auto-approving interrupts.
+- **Deterministic evaluators:** 12 pure, bounded allowlisted evaluators in `backend/app/evaluations/evaluators/deterministic.py` (no `eval`/`exec`, pure-Python JSON Schema subset). Unbounded Python `regex_match` is intentionally deferred (ReDoS risk).
+- **LLM-as-a-Judge:** `LLMJudgeEvaluator` wraps untrusted fields in XML delimiters with closing-tag breakout escaping, requests strict JSON Schema output (`response_format`), uses `temperature=0.0`, caps retries at `1` (`0` on missing model), emits separate judge token/latency telemetry, never fabricates pass scores, and flags `self_judged=True` when the judge model matches the target agent model.
+- **Durable queue & worker:** `EvaluationJobQueue` isolates evaluation jobs from `workflow_execution_jobs`, using PostgreSQL `FOR UPDATE SKIP LOCKED` (atomic conditional claim fallback on SQLite), worker leases, heartbeats, and bounded exponential backoff. `WorkflowWorker` polls both queues.
+- **Metrics:** Bounded-cardinality counters/histograms (`observe_eval_run`, `observe_eval_case`, `inc_eval_judge_error`) wired through `WorkflowWorker` and exposed via JSON and Prometheus formats. Note: `MetricsRegistry` is process-local; separate API and worker processes maintain independent in-memory counters unless scraped or aggregated externally.
+
+### Server-Enforced Limits (`backend/app/core/config.py`)
+| Setting | Default | Bound |
+| --- | --- | --- |
+| `AGENTFLOW_EVAL_MAX_CASES_PER_RUN` | `100` | `1..100` |
+| `AGENTFLOW_EVAL_CASE_CONCURRENCY` | `1` | `1..8` |
+| `AGENTFLOW_EVAL_CASE_TIMEOUT_SECONDS` | `120.0` | `1.0..600.0` |
+| `AGENTFLOW_EVAL_RUN_TIMEOUT_SECONDS` | `1800.0` | `10.0..7200.0` (`>= case_timeout`) |
+| `AGENTFLOW_EVAL_JUDGE_MAX_RETRIES` | `1` | `0..1` |
+| `AGENTFLOW_EVAL_MAX_INPUT_BYTES` | `16384` | `256..65536` |
+| `AGENTFLOW_EVAL_MAX_OUTPUT_BYTES` | `32768` | `256..262144` |
+
+### Sprint 10 API Endpoints & Frontend BFF
+- Backend: `/api/v1/evaluations/{evaluators,datasets,datasets/{id}/cases,suites,runs,runs/{id}/results,runs/{id}/cancel,runs/{id}/job,compare}` (strict `extra="forbid"`, recursive forbidden-key checks, merged-state validation on `PATCH /suites/{id}`).
+- Frontend: 13 matching HttpOnly cookie BFF handlers under `/api/evaluations/**` and 7 App Router pages under `/evaluations/**` (`overview`, `datasets`, `datasets/[id]`, `suites`, `runs/new`, `runs/[id]`, `compare`).

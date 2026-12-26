@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from fastapi import status
 
@@ -135,6 +135,7 @@ class ChatGenerationRequest:
     max_tokens: int = 2048
     messages: tuple[ChatMessage, ...] | None = None
     tools: tuple[ToolDefinition, ...] = ()
+    response_format: Literal["json"] | dict[str, Any] | None = None
 
     def resolved_messages(self) -> tuple[ChatMessage, ...]:
         if self.messages is not None:

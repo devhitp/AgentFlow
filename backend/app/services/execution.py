@@ -38,6 +38,52 @@ _MAX_EXCERPT_LENGTH = 360
 
 
 @dataclass(frozen=True, slots=True)
+class ToolCallOutcome:
+    """In-memory normalized record of a single tool invocation."""
+
+    round_number: int
+    sequence_number: int
+    tool_name: str
+    arguments_json: str
+    status: str
+    output_json: str | None
+    error_code: str | None
+    error_message: str | None
+    duration_ms: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "round_number": self.round_number,
+            "sequence_number": self.sequence_number,
+            "tool_name": self.tool_name,
+            "arguments_json": self.arguments_json,
+            "status": self.status,
+            "output_json": self.output_json,
+            "error_code": self.error_code,
+            "error_message": self.error_message,
+            "duration_ms": self.duration_ms,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class AgentLoopOutcome:
+    """Outcome returned by the shared bounded agent loop (isolated or persisted)."""
+
+    agent_id: UUID
+    provider: str
+    model_name: str
+    status: str  # "succeeded" | "failed"
+    output_message: str | None
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    total_duration_ms: int | None
+    retrieval_metadata: dict[str, Any] | None
+    tool_calls: tuple[ToolCallOutcome, ...]
+    error_code: str | None = None
+    error_message: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ExecutionLimits:
     """Server-enforced bounds for a single agent execution."""
 
@@ -121,6 +167,36 @@ class AgentExecutionService:
         )
         return (await self._session.execute(stmt)).scalar_one()
 
+    async def _resolve_runnable_agent(
+        self, *, owner_id: UUID, agent_id: UUID
+    ) -> tuple[Any, ModelProvider]:
+        agent = await self._agent_service.get_agent(owner_id=owner_id, agent_id=agent_id)
+        if not agent.is_active:
+            raise AppError(
+                "Inactive agents cannot be executed",
+                code="agent_inactive",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        if agent.provider not in SUPPORTED_PROVIDERS or agent.provider not in self._providers:
+            raise AppError(
+                f"Provider '{agent.provider}' is not supported",
+                code="unsupported_provider",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        provider = self._providers[agent.provider]
+        try:
+            is_available = await provider.is_model_available(agent.model_name)
+        except ProviderError as exc:
+            raise AppError(exc.message, code=exc.code, status_code=exc.status_code) from exc
+        if not is_available:
+            raise AppError(
+                f"Model '{agent.model_name}' is not installed locally. "
+                "Pull the model in Ollama before running this agent.",
+                code="model_not_available",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        return agent, provider
+
     async def run_agent(
         self,
         *,
@@ -129,43 +205,91 @@ class AgentExecutionService:
         message: str,
     ) -> AgentExecution:
         """Execute an active owned agent with optional RAG, memory, and tool calling."""
-        agent = await self._agent_service.get_agent(owner_id=owner_id, agent_id=agent_id)
+        agent, provider = await self._resolve_runnable_agent(owner_id=owner_id, agent_id=agent_id)
+        (
+            enabled_tool_names,
+            enabled_tool_defs,
+            memory_context_text,
+            knowledge_context_text,
+            retrieval_meta,
+        ) = await self._prepare_agent_context(owner_id=owner_id, agent=agent, message=message)
 
-        if not agent.is_active:
-            raise AppError(
-                "Inactive agents cannot be executed",
-                code="agent_inactive",
-                status_code=status.HTTP_400_BAD_REQUEST,
-            )
+        execution = AgentExecution(
+            agent_id=agent.id,
+            owner_id=owner_id,
+            input_message=message,
+            model_name=agent.model_name,
+            provider=agent.provider,
+            status="pending",
+            retrieval_metadata_json=retrieval_meta,
+        )
+        self._session.add(execution)
+        await self._session.commit()
+        await self._session.refresh(execution)
 
-        if agent.provider not in SUPPORTED_PROVIDERS or agent.provider not in self._providers:
-            raise AppError(
-                f"Provider '{agent.provider}' is not supported",
-                code="unsupported_provider",
-                status_code=status.HTTP_400_BAD_REQUEST,
-            )
+        execution.status = "running"
+        await self._session.commit()
 
-        provider = self._providers[agent.provider]
+        await self._execute_bounded_loop(
+            owner_id=owner_id,
+            agent=agent,
+            provider=provider,
+            message=message,
+            enabled_tool_names=enabled_tool_names,
+            enabled_tool_defs=enabled_tool_defs,
+            memory_context_text=memory_context_text,
+            knowledge_context_text=knowledge_context_text,
+            retrieval_meta=retrieval_meta,
+            persist_execution=execution,
+        )
+        return await self._reload_with_tool_calls(execution.id)
 
-        try:
-            is_available = await provider.is_model_available(agent.model_name)
-        except ProviderError as exc:
-            raise AppError(exc.message, code=exc.code, status_code=exc.status_code) from exc
+    async def run_agent_isolated(
+        self,
+        *,
+        owner_id: UUID,
+        agent_id: UUID,
+        message: str,
+    ) -> AgentLoopOutcome:
+        """Execute an active owned agent WITHOUT creating any agent_executions rows.
 
-        if not is_available:
-            raise AppError(
-                f"Model '{agent.model_name}' is not installed locally. "
-                "Pull the model in Ollama before running this agent.",
-                code="model_not_available",
-                status_code=status.HTTP_400_BAD_REQUEST,
-            )
+        Used exclusively by the evaluation subsystem so benchmarks never pollute
+        normal execution history, tool-call audit tables, or production metrics.
+        """
+        agent, provider = await self._resolve_runnable_agent(owner_id=owner_id, agent_id=agent_id)
+        (
+            enabled_tool_names,
+            enabled_tool_defs,
+            memory_context_text,
+            knowledge_context_text,
+            retrieval_meta,
+        ) = await self._prepare_agent_context(owner_id=owner_id, agent=agent, message=message)
 
+        return await self._execute_bounded_loop(
+            owner_id=owner_id,
+            agent=agent,
+            provider=provider,
+            message=message,
+            enabled_tool_names=enabled_tool_names,
+            enabled_tool_defs=enabled_tool_defs,
+            memory_context_text=memory_context_text,
+            knowledge_context_text=knowledge_context_text,
+            retrieval_meta=retrieval_meta,
+            persist_execution=None,
+        )
+
+    async def _prepare_agent_context(
+        self,
+        *,
+        owner_id: UUID,
+        agent: Any,
+        message: str,
+    ) -> tuple[set[str], tuple[Any, ...], str, str, dict[str, Any] | None]:
         enabled_tool_names = await self._tool_binding_service.get_enabled_tool_names(
             agent_id=agent.id
         )
         enabled_tool_defs = tuple(self._tool_registry.get_definitions_for(enabled_tool_names))
 
-        # Load authorized knowledge bindings & agent memories before creating the run.
         enabled_kb_ids: list[UUID] = []
         if self._knowledge_service is not None:
             enabled_kb_ids = await self._knowledge_service.get_enabled_kb_ids_for_agent(
@@ -243,22 +367,28 @@ class AgentExecutionService:
                 retrieval_meta["memory_count"] = len(included_memories)
                 retrieval_meta["memory_ids"] = [str(m.id) for m in included_memories]
 
-        execution = AgentExecution(
-            agent_id=agent.id,
-            owner_id=owner_id,
-            input_message=message,
-            model_name=agent.model_name,
-            provider=agent.provider,
-            status="pending",
-            retrieval_metadata_json=retrieval_meta,
+        return (
+            enabled_tool_names,
+            enabled_tool_defs,
+            memory_context_text,
+            knowledge_context_text,
+            retrieval_meta,
         )
-        self._session.add(execution)
-        await self._session.commit()
-        await self._session.refresh(execution)
 
-        execution.status = "running"
-        await self._session.commit()
-
+    async def _execute_bounded_loop(
+        self,
+        *,
+        owner_id: UUID,
+        agent: Any,
+        provider: ModelProvider,
+        message: str,
+        enabled_tool_names: set[str],
+        enabled_tool_defs: tuple[Any, ...],
+        memory_context_text: str,
+        knowledge_context_text: str,
+        retrieval_meta: dict[str, Any] | None,
+        persist_execution: AgentExecution | None,
+    ) -> AgentLoopOutcome:
         # Keep system instructions, memory notes, untrusted knowledge, and user input distinct.
         messages: list[ChatMessage] = [
             ChatMessage(role="system", content=agent.system_prompt),
@@ -275,6 +405,7 @@ class AgentExecutionService:
         final_model_name = agent.model_name
         total_tool_calls = 0
         sequence_number = 0
+        recorded_tools: list[ToolCallOutcome] = []
 
         try:
             for round_number in range(1, self._limits.max_rounds + 1):
@@ -307,15 +438,27 @@ class AgentExecutionService:
                     total_duration_ms = (total_duration_ms or 0) + result.total_duration_ms
 
                 if not result.tool_calls:
-                    execution.output_message = result.response
-                    execution.model_name = final_model_name
-                    execution.prompt_tokens = total_prompt_tokens
-                    execution.completion_tokens = total_completion_tokens
-                    execution.total_duration_ms = total_duration_ms
-                    execution.status = "succeeded"
-                    execution.completed_at = datetime.now(UTC)
-                    await self._session.commit()
-                    return await self._reload_with_tool_calls(execution.id)
+                    if persist_execution is not None:
+                        persist_execution.output_message = result.response
+                        persist_execution.model_name = final_model_name
+                        persist_execution.prompt_tokens = total_prompt_tokens
+                        persist_execution.completion_tokens = total_completion_tokens
+                        persist_execution.total_duration_ms = total_duration_ms
+                        persist_execution.status = "succeeded"
+                        persist_execution.completed_at = datetime.now(UTC)
+                        await self._session.commit()
+                    return AgentLoopOutcome(
+                        agent_id=agent.id,
+                        provider=agent.provider,
+                        model_name=final_model_name,
+                        status="succeeded",
+                        output_message=result.response,
+                        prompt_tokens=total_prompt_tokens,
+                        completion_tokens=total_completion_tokens,
+                        total_duration_ms=total_duration_ms,
+                        retrieval_metadata=retrieval_meta,
+                        tool_calls=tuple(recorded_tools),
+                    )
 
                 if total_tool_calls + len(result.tool_calls) > self._limits.max_calls_per_execution:
                     raise AppError(
@@ -341,11 +484,8 @@ class AgentExecutionService:
                         call,
                         allowed_tools=enabled_tool_names,
                     )
-                    self._session.add(
-                        AgentExecutionToolCall(
-                            execution_id=execution.id,
-                            agent_id=agent.id,
-                            owner_id=owner_id,
+                    recorded_tools.append(
+                        ToolCallOutcome(
                             round_number=round_number,
                             sequence_number=sequence_number,
                             tool_name=tool_result.tool_name,
@@ -357,7 +497,24 @@ class AgentExecutionService:
                             duration_ms=tool_result.duration_ms,
                         )
                     )
-                    await self._session.commit()
+                    if persist_execution is not None:
+                        self._session.add(
+                            AgentExecutionToolCall(
+                                execution_id=persist_execution.id,
+                                agent_id=agent.id,
+                                owner_id=owner_id,
+                                round_number=round_number,
+                                sequence_number=sequence_number,
+                                tool_name=tool_result.tool_name,
+                                arguments_json=tool_result.arguments_json,
+                                status=tool_result.status,
+                                output_json=tool_result.output_json,
+                                error_code=tool_result.error_code,
+                                error_message=tool_result.error_message,
+                                duration_ms=tool_result.duration_ms,
+                            )
+                        )
+                        await self._session.commit()
 
                     messages.append(
                         ChatMessage(
@@ -373,45 +530,91 @@ class AgentExecutionService:
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
         except AppError as exc:
-            execution.model_name = final_model_name
-            execution.prompt_tokens = total_prompt_tokens
-            execution.completion_tokens = total_completion_tokens
-            execution.total_duration_ms = total_duration_ms
-            await self._mark_failed(
-                execution,
-                error_code=exc.code,
-                error_message=exc.message,
-            )
-            raise
-        except ProviderError as exc:
-            await self._mark_failed(
-                execution,
-                error_code=exc.code,
-                error_message=exc.message,
-            )
-            raise AppError(exc.message, code=exc.code, status_code=exc.status_code) from exc
-        except asyncio.CancelledError:
-            await self._session.rollback()
-            await asyncio.shield(
-                self._mark_failed(
-                    execution,
-                    error_code="execution_cancelled",
-                    error_message="Execution was cancelled before completion",
+            if persist_execution is not None:
+                persist_execution.model_name = final_model_name
+                persist_execution.prompt_tokens = total_prompt_tokens
+                persist_execution.completion_tokens = total_completion_tokens
+                persist_execution.total_duration_ms = total_duration_ms
+                await self._mark_failed(
+                    persist_execution,
+                    error_code=exc.code,
+                    error_message=exc.message,
                 )
+                raise
+            return AgentLoopOutcome(
+                agent_id=agent.id,
+                provider=agent.provider,
+                model_name=final_model_name,
+                status="failed",
+                output_message=None,
+                prompt_tokens=total_prompt_tokens,
+                completion_tokens=total_completion_tokens,
+                total_duration_ms=total_duration_ms,
+                retrieval_metadata=retrieval_meta,
+                tool_calls=tuple(recorded_tools),
+                error_code=exc.code,
+                error_message=_truncate_error(exc.message),
             )
+        except ProviderError as exc:
+            if persist_execution is not None:
+                await self._mark_failed(
+                    persist_execution,
+                    error_code=exc.code,
+                    error_message=exc.message,
+                )
+                raise AppError(exc.message, code=exc.code, status_code=exc.status_code) from exc
+            return AgentLoopOutcome(
+                agent_id=agent.id,
+                provider=agent.provider,
+                model_name=final_model_name,
+                status="failed",
+                output_message=None,
+                prompt_tokens=total_prompt_tokens,
+                completion_tokens=total_completion_tokens,
+                total_duration_ms=total_duration_ms,
+                retrieval_metadata=retrieval_meta,
+                tool_calls=tuple(recorded_tools),
+                error_code=exc.code,
+                error_message=_truncate_error(exc.message),
+            )
+        except asyncio.CancelledError:
+            if persist_execution is not None:
+                await self._session.rollback()
+                await asyncio.shield(
+                    self._mark_failed(
+                        persist_execution,
+                        error_code="execution_cancelled",
+                        error_message="Execution was cancelled before completion",
+                    )
+                )
             raise
         except Exception as exc:
-            await self._session.rollback()
-            await self._mark_failed(
-                execution,
+            if persist_execution is not None:
+                await self._session.rollback()
+                await self._mark_failed(
+                    persist_execution,
+                    error_code="internal_execution_error",
+                    error_message="An unexpected error occurred during agent execution",
+                )
+                raise AppError(
+                    "An unexpected error occurred during agent execution",
+                    code="internal_execution_error",
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                ) from exc
+            return AgentLoopOutcome(
+                agent_id=agent.id,
+                provider=agent.provider,
+                model_name=final_model_name,
+                status="failed",
+                output_message=None,
+                prompt_tokens=total_prompt_tokens,
+                completion_tokens=total_completion_tokens,
+                total_duration_ms=total_duration_ms,
+                retrieval_metadata=retrieval_meta,
+                tool_calls=tuple(recorded_tools),
                 error_code="internal_execution_error",
                 error_message="An unexpected error occurred during agent execution",
             )
-            raise AppError(
-                "An unexpected error occurred during agent execution",
-                code="internal_execution_error",
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            ) from exc
 
     async def list_executions(
         self,

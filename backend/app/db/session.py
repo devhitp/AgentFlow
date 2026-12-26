@@ -29,6 +29,12 @@ REQUIRED_TABLES: tuple[str, ...] = (
     "workflow_execution_events",
     "worker_heartbeats",
     "langgraph_checkpoints",
+    "evaluation_datasets",
+    "evaluation_cases",
+    "evaluation_suites",
+    "evaluation_runs",
+    "evaluation_case_results",
+    "evaluation_jobs",
 )
 
 

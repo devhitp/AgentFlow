@@ -11,6 +11,7 @@ Never point AGENTFLOW_TEST_DATABASE_URL at a production database.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -20,16 +21,23 @@ from uuid import uuid4
 
 import pytest
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 
 from alembic import command
 from app.core.config import Settings
 from app.core.security import hash_password
-from app.db.session import DatabaseManager
+from app.db.session import REQUIRED_TABLES, DatabaseManager
 from app.knowledge.retrieval import PgVectorRetrievalRepository
 from app.models import (
     DocumentChunk,
+    EvaluationCase,
+    EvaluationCaseResult,
+    EvaluationDataset,
+    EvaluationJob,
+    EvaluationRun,
+    EvaluationSuite,
     KnowledgeBase,
     KnowledgeDocument,
     User,
@@ -107,10 +115,107 @@ def _pg_settings(url: str) -> Settings:
 
 
 _DOUBLE_PREFIX_CHECK_REGEX = "^ck_.+_ck_"
+_logger = logging.getLogger(__name__)
+
+
+def _detect_schema_drift(
+    *,
+    current_revision: str | None,
+    head_revision: str | None,
+    app_tables: set[str],
+    required_tables: tuple[str, ...] = REQUIRED_TABLES,
+) -> tuple[bool, str]:
+    """Return ``(is_drifted, diagnostic_message)`` for an Alembic-managed test DB.
+
+    Detects stale ``alembic_version`` markers left behind when application tables were
+    dropped (for example, by an earlier ``Base.metadata.drop_all()`` run) without
+    masking legitimate older revisions whose tables are still present.
+    """
+    if current_revision is not None and not app_tables:
+        return (
+            True,
+            f"alembic_version is '{current_revision}' but zero application tables exist.",
+        )
+    if head_revision is not None and current_revision == head_revision:
+        missing = sorted(set(required_tables) - app_tables)
+        if missing:
+            return (
+                True,
+                f"alembic_version is at head '{head_revision}' but required tables are "
+                f"missing: {', '.join(missing)}.",
+            )
+    return False, ""
+
+
+async def _assert_current_database_is_test_db(manager: DatabaseManager) -> None:
+    """Defense-in-depth SQL check ensuring destructive ops only target agentflow_test."""
+    async with manager.engine.connect() as conn:
+        current_db = (await conn.execute(text("SELECT current_database()"))).scalar_one()
+    if current_db != _REQUIRED_TEST_DB_NAME:
+        raise RuntimeError(
+            "Refusing to run destructive PostgreSQL test recovery against database "
+            f"'{current_db}'. Expected '{_REQUIRED_TEST_DB_NAME}'."
+        )
+
+
+async def _drop_all_tables_in_current_schema(manager: DatabaseManager) -> None:
+    """Drop all tables (including alembic_version) strictly inside verified agentflow_test."""
+    await _assert_current_database_is_test_db(manager)
+    async with manager.engine.begin() as conn:
+        tables = await conn.run_sync(lambda c: list(inspect(c).get_table_names()))
+        if not tables:
+            return
+        preparer = conn.dialect.identifier_preparer
+        quoted = ", ".join(preparer.quote(t) for t in tables)
+        await conn.execute(text(f"DROP TABLE IF EXISTS {quoted} CASCADE"))
+
+
+async def _prepare_clean_test_db(url: str, cfg: Config) -> None:
+    """Verify agentflow_test identity, recover drifted schemas safely, then downgrade/upgrade."""
+    head_rev = ScriptDirectory.from_config(cfg).get_current_head()
+    pre_db = DatabaseManager(_pg_settings(url))
+    drifted = False
+    drift_reason = ""
+    try:
+        await _assert_current_database_is_test_db(pre_db)
+        async with pre_db.engine.connect() as conn:
+            all_tables = set(await conn.run_sync(lambda c: inspect(c).get_table_names()))
+            has_version_table = "alembic_version" in all_tables
+            app_tables = all_tables - {"alembic_version"}
+            current_rev: str | None = None
+            if has_version_table:
+                current_rev = (
+                    await conn.execute(text("SELECT version_num FROM alembic_version LIMIT 1"))
+                ).scalar_one_or_none()
+        drifted, drift_reason = _detect_schema_drift(
+            current_revision=current_rev,
+            head_revision=head_rev,
+            app_tables=app_tables,
+        )
+        if drifted:
+            _logger.warning(
+                "Detected drifted schema in disposable test DB '%s' (%s) "
+                "Reinitializing schema cleanly before running PostgreSQL tests.",
+                _REQUIRED_TEST_DB_NAME,
+                drift_reason,
+            )
+            await _drop_all_tables_in_current_schema(pre_db)
+        elif app_tables:
+            await _truncate_all_tables(pre_db)
+    finally:
+        await pre_db.dispose()
+
+    if drifted:
+        await _alembic_upgrade(cfg, "head")
+        return
+
+    await _alembic_downgrade(cfg, "base")
+    await _alembic_upgrade(cfg, "head")
 
 
 async def _truncate_all_tables(manager: DatabaseManager) -> None:
     """Clear all application table rows in agentflow_test without dropping alembic_version."""
+    await _assert_current_database_is_test_db(manager)
     async with manager.engine.begin() as conn:
         tables = await conn.run_sync(
             lambda c: [t for t in inspect(c).get_table_names() if t != "alembic_version"]
@@ -127,15 +232,7 @@ async def pg_db() -> AsyncIterator[DatabaseManager]:
     url = _require_postgres()
     cfg = _build_alembic_config(url)
 
-    # Clear leftover rows before downgrading so a failed prior run cannot block setup.
-    pre_db = DatabaseManager(_pg_settings(url))
-    try:
-        await _truncate_all_tables(pre_db)
-    finally:
-        await pre_db.dispose()
-
-    await _alembic_downgrade(cfg, "base")
-    await _alembic_upgrade(cfg, "head")
+    await _prepare_clean_test_db(url, cfg)
 
     manager = DatabaseManager(_pg_settings(url))
     try:
@@ -151,12 +248,7 @@ async def test_pg_migrations_schema_pgvector_and_downgrade() -> None:
     url = _require_postgres()
     cfg = _build_alembic_config(url)
 
-    pre_db = DatabaseManager(_pg_settings(url))
-    try:
-        await _truncate_all_tables(pre_db)
-    finally:
-        await pre_db.dispose()
-
+    await _prepare_clean_test_db(url, cfg)
     await _alembic_downgrade(cfg, "base")
 
     # Verify workflow_nodes constraints at 0006, across 0007 upgrade, and 0007 downgrade.
@@ -458,7 +550,7 @@ async def test_pg_migrations_schema_pgvector_and_downgrade() -> None:
             final_rev = (
                 await conn.execute(text("SELECT version_num FROM alembic_version"))
             ).scalar_one()
-            assert final_rev == "0008_add_observability_tables"
+            assert final_rev == "0009_add_evaluation_and_benchmarking"
             widened_len = (
                 await conn.execute(
                     text(
@@ -728,3 +820,233 @@ async def test_pg_vector_cosine_retrieval_and_owner_scoping(pg_db: DatabaseManag
 
 def uuid_parse(raw: str):
     return uuid4().__class__(raw)
+
+
+async def test_pg_evaluation_migration_and_cross_owner_fks(pg_db: DatabaseManager) -> None:
+    url = _require_postgres()
+    cfg = _build_alembic_config(url)
+
+    async with pg_db.session_factory() as session:
+        alice = User(email="pg-ev-a@example.com", hashed_password=hash_password("StrongPass123!"))
+        bob = User(email="pg-ev-b@example.com", hashed_password=hash_password("StrongPass123!"))
+        session.add_all([alice, bob])
+        await session.flush()
+
+        ds = EvaluationDataset(owner_id=alice.id, name="PG Eval DS", target_type="agent")
+        suite = EvaluationSuite(
+            owner_id=alice.id,
+            name="PG Eval Suite",
+            evaluators_json=[{"evaluator_type": "exact_match"}],
+        )
+        session.add_all([ds, suite])
+        await session.flush()
+
+        case = EvaluationCase(
+            dataset_id=ds.id,
+            owner_id=alice.id,
+            case_key="c1",
+            input_message="2+2",
+            expected_output="4",
+        )
+        session.add(case)
+        await session.flush()
+
+        run = EvaluationRun(
+            owner_id=alice.id,
+            dataset_id=ds.id,
+            suite_id=suite.id,
+            target_type="agent",
+            target_id=uuid4(),
+            config_snapshot_json={"target": "agent"},
+            data_snapshot_json={"cases": []},
+            snapshot_meta_json={"schema_version": "1.0"},
+            config_hash="a" * 64,
+            data_hash="b" * 64,
+            status="queued",
+        )
+        session.add(run)
+        await session.flush()
+
+        res = EvaluationCaseResult(
+            run_id=run.id,
+            case_id=case.id,
+            owner_id=alice.id,
+            case_key="c1",
+            status="passed",
+            input_message="2+2",
+            overall_score=1.0,
+            passed=True,
+        )
+        job = EvaluationJob(run_id=run.id, owner_id=alice.id, status="queued")
+        session.add_all([res, job])
+        await session.commit()
+
+        alice_id, bob_id = alice.id, bob.id
+        ds_id, suite_id, case_id, run_id = ds.id, suite.id, case.id, run.id
+
+    # Cross-owner composite FK checks on live PostgreSQL 19.
+    for bad_factory in (
+        lambda: EvaluationCase(dataset_id=ds_id, owner_id=bob_id, case_key="x", input_message="x"),
+        lambda: EvaluationRun(
+            owner_id=bob_id,
+            dataset_id=ds_id,
+            target_type="agent",
+            target_id=uuid4(),
+            config_snapshot_json={},
+            data_snapshot_json={},
+            snapshot_meta_json={},
+            config_hash="a" * 64,
+            data_hash="b" * 64,
+        ),
+        lambda: EvaluationRun(
+            owner_id=bob_id,
+            suite_id=suite_id,
+            target_type="agent",
+            target_id=uuid4(),
+            config_snapshot_json={},
+            data_snapshot_json={},
+            snapshot_meta_json={},
+            config_hash="a" * 64,
+            data_hash="b" * 64,
+        ),
+        lambda: EvaluationCaseResult(
+            run_id=run_id, case_id=case_id, owner_id=bob_id, case_key="x", input_message="x"
+        ),
+        lambda: EvaluationJob(run_id=run_id, owner_id=bob_id, status="queued"),
+    ):
+        with pytest.raises(IntegrityError):
+            async with pg_db.session_factory() as s:
+                s.add(bad_factory())
+                await s.commit()
+
+    # Data-safe downgrade preflight blocks when evaluation rows exist.
+    with pytest.raises(RuntimeError, match="evaluation_datasets=1"):
+        await _alembic_downgrade(cfg, "0008_add_observability_tables")
+
+    # Deleting dataset/suite nulls ONLY dataset_id/suite_id/case_id (PG 15+ ON DELETE SET NULL).
+    async with pg_db.engine.begin() as conn:
+        await conn.execute(text("DELETE FROM evaluation_datasets WHERE id = :id"), {"id": ds_id})
+        await conn.execute(text("DELETE FROM evaluation_suites WHERE id = :id"), {"id": suite_id})
+        row = (
+            await conn.execute(
+                text("SELECT owner_id, dataset_id, suite_id FROM evaluation_runs WHERE id = :id"),
+                {"id": run_id},
+            )
+        ).one()
+        assert row.owner_id == alice_id
+        assert row.dataset_id is None
+        assert row.suite_id is None
+        res_case_id = (
+            await conn.execute(
+                text("SELECT case_id FROM evaluation_case_results WHERE run_id = :id"),
+                {"id": run_id},
+            )
+        ).scalar_one()
+        assert res_case_id is None
+
+        # User cascade delete clears all remaining evaluation rows cleanly.
+        await conn.execute(text("DELETE FROM users WHERE id = :id"), {"id": alice_id})
+        rem = (
+            await conn.execute(
+                text("SELECT COUNT(*) FROM evaluation_runs WHERE id = :id"),
+                {"id": run_id},
+            )
+        ).scalar_one()
+        assert rem == 0
+
+    # Empty evaluation tables allow clean downgrade 0009 -> 0008 -> 0009.
+    await _alembic_downgrade(cfg, "0008_add_observability_tables")
+    await _alembic_upgrade(cfg, "head")
+
+
+async def test_pg_concurrent_evaluation_job_claiming(pg_db: DatabaseManager) -> None:
+    from app.evaluations.queue import EvaluationJobQueue
+
+    async with pg_db.session_factory() as session:
+        user = User(email="pg-evq@example.com", hashed_password=hash_password("StrongPass123!"))
+        session.add(user)
+        await session.flush()
+
+        for idx in range(3):
+            run = EvaluationRun(
+                owner_id=user.id,
+                target_type="agent",
+                target_id=uuid4(),
+                config_snapshot_json={},
+                data_snapshot_json={"cases": []},
+                snapshot_meta_json={},
+                config_hash="a" * 64,
+                data_hash="b" * 64,
+                status="queued",
+                idempotency_key=f"pg-eval-q-{idx}",
+            )
+            session.add(run)
+            await session.flush()
+            q = EvaluationJobQueue(session, policy=RetryPolicyConfig(lease_duration_seconds=30.0))
+            await q.enqueue_job(run_id=run.id, owner_id=user.id, commit=False)
+        await session.commit()
+
+    async def claim(worker_id: str) -> str | None:
+        async with pg_db.session_factory() as s:
+            job = await EvaluationJobQueue(
+                s, policy=RetryPolicyConfig(lease_duration_seconds=30.0)
+            ).claim_next_job(worker_id=worker_id)
+            return str(job.id) if job else None
+
+    claimed = await asyncio.gather(*(claim(f"pg-ev-w-{i}") for i in range(5)))
+    non_null = [cid for cid in claimed if cid is not None]
+    assert len(non_null) == 3
+    assert len(set(non_null)) == 3
+
+
+async def test_pg_concurrent_evaluation_lease_recovery(pg_db: DatabaseManager) -> None:
+    from app.evaluations.queue import EvaluationJobQueue
+
+    async with pg_db.session_factory() as session:
+        user = User(email="pg-ev-rec@example.com", hashed_password=hash_password("StrongPass123!"))
+        session.add(user)
+        await session.flush()
+        run = EvaluationRun(
+            owner_id=user.id,
+            target_type="agent",
+            target_id=uuid4(),
+            config_snapshot_json={},
+            data_snapshot_json={"cases": []},
+            snapshot_meta_json={},
+            config_hash="c" * 64,
+            data_hash="d" * 64,
+            status="running",
+            idempotency_key="pg-eval-rec-1",
+        )
+        session.add(run)
+        await session.flush()
+        job = EvaluationJob(
+            run_id=run.id,
+            owner_id=user.id,
+            status="running",
+            attempt_count=1,
+            max_attempts=3,
+            worker_id="dead-worker",
+            lease_expires_at=datetime.now(UTC) - timedelta(seconds=10),
+        )
+        session.add(job)
+        await session.commit()
+        job_id = job.id
+
+    async def recover() -> tuple[int, int]:
+        async with pg_db.session_factory() as s:
+            return await EvaluationJobQueue(
+                s, policy=RetryPolicyConfig(lease_duration_seconds=30.0, max_attempts=3)
+            ).recover_expired_leases()
+
+    results = await asyncio.gather(*(recover() for _ in range(4)))
+    total_requeued = sum(r for r, _f in results)
+    total_failed = sum(f for _r, f in results)
+    assert total_requeued == 1
+    assert total_failed == 0
+
+    async with pg_db.session_factory() as s:
+        refreshed = await s.get(EvaluationJob, job_id)
+        assert refreshed is not None
+        assert refreshed.status == "queued"
+        assert refreshed.worker_id is None

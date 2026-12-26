@@ -14,6 +14,11 @@ from app.core.errors import AppError
 from app.core.metrics import MetricsRegistry
 from app.db.session import DatabaseManager
 from app.embeddings.base import EmbeddingProvider
+from app.evaluations.evaluators.registry import (
+    EvaluatorRegistry,
+    create_default_evaluator_registry,
+)
+from app.evaluations.runner import EvaluationRunLimits
 from app.knowledge.ingestion import DocumentIngestionPipeline, IngestionConfig
 from app.knowledge.retrieval import (
     KnowledgeRetrievalService,
@@ -25,6 +30,9 @@ from app.providers.base import ModelProvider
 from app.services.agent import AgentService
 from app.services.approval_service import ApprovalService
 from app.services.auth import AuthService
+from app.services.evaluation_dataset_service import EvaluationDatasetService
+from app.services.evaluation_run_service import EvaluationRunService
+from app.services.evaluation_suite_service import EvaluationSuiteService
 from app.services.execution import AgentExecutionService, ExecutionLimits
 from app.services.knowledge_service import KnowledgeService
 from app.services.memory_service import MemoryService
@@ -277,6 +285,58 @@ def get_operations_service(
     )
 
 
+def get_evaluator_registry() -> EvaluatorRegistry:
+    return create_default_evaluator_registry()
+
+
+def get_evaluation_dataset_service(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> EvaluationDatasetService:
+    return EvaluationDatasetService(session=session)
+
+
+def get_evaluation_suite_service(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> EvaluationSuiteService:
+    return EvaluationSuiteService(session=session)
+
+
+def get_evaluation_run_service(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    agent_service: Annotated[AgentService, Depends(get_agent_service)],
+    tool_binding_service: Annotated[ToolBindingService, Depends(get_tool_binding_service)],
+    tool_registry: Annotated[ToolRegistry, Depends(get_tool_registry)],
+    dataset_service: Annotated[EvaluationDatasetService, Depends(get_evaluation_dataset_service)],
+    suite_service: Annotated[EvaluationSuiteService, Depends(get_evaluation_suite_service)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
+) -> EvaluationRunService:
+    retry_policy = RetryPolicyConfig(
+        lease_duration_seconds=settings.worker_lease_duration_seconds,
+        max_attempts=settings.worker_max_attempts,
+        retry_base_seconds=settings.worker_retry_base_seconds,
+        retry_max_seconds=settings.worker_retry_max_seconds,
+    )
+    limits = EvaluationRunLimits(
+        max_cases_per_run=settings.eval_max_cases_per_run,
+        case_concurrency=settings.eval_case_concurrency,
+        case_timeout_seconds=settings.eval_case_timeout_seconds,
+        run_timeout_seconds=settings.eval_run_timeout_seconds,
+        judge_max_retries=settings.eval_judge_max_retries,
+        max_input_bytes=settings.eval_max_input_bytes,
+        max_output_bytes=settings.eval_max_output_bytes,
+    )
+    return EvaluationRunService(
+        session=session,
+        agent_service=agent_service,
+        tool_binding_service=tool_binding_service,
+        tool_registry=tool_registry,
+        dataset_service=dataset_service,
+        suite_service=suite_service,
+        retry_policy=retry_policy,
+        limits=limits,
+    )
+
+
 def is_admin_user(user: User, settings: Settings) -> bool:
     """Explicit fail-closed check: DB is_admin flag or configured AGENTFLOW_ADMIN_EMAILS."""
     if getattr(user, "is_admin", False):
@@ -316,6 +376,12 @@ WorkflowExecutionServiceDep = Annotated[
 ]
 ApprovalServiceDep = Annotated[ApprovalService, Depends(get_approval_service)]
 OperationsServiceDep = Annotated[OperationsService, Depends(get_operations_service)]
+EvaluatorRegistryDep = Annotated[EvaluatorRegistry, Depends(get_evaluator_registry)]
+EvaluationDatasetServiceDep = Annotated[
+    EvaluationDatasetService, Depends(get_evaluation_dataset_service)
+]
+EvaluationSuiteServiceDep = Annotated[EvaluationSuiteService, Depends(get_evaluation_suite_service)]
+EvaluationRunServiceDep = Annotated[EvaluationRunService, Depends(get_evaluation_run_service)]
 OllamaProviderDep = Annotated[ModelProvider, Depends(get_ollama_provider)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 

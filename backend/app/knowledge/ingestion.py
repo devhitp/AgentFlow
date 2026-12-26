@@ -52,11 +52,13 @@ class DocumentIngestionPipeline:
         error_code: str,
         error_message: str,
     ) -> None:
+        # Capture PK before rollback so async SQLAlchemy does not expire and lazy-load doc.id.
+        doc_id = doc.id
         await self._session.rollback()
         await self._session.execute(
-            delete(DocumentChunk).where(DocumentChunk.document_id == doc.id)
+            delete(DocumentChunk).where(DocumentChunk.document_id == doc_id)
         )
-        refreshed = await self._session.get(KnowledgeDocument, doc.id)
+        refreshed = await self._session.get(KnowledgeDocument, doc_id)
         if refreshed is not None:
             refreshed.status = "failed"
             refreshed.chunk_count = 0

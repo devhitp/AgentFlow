@@ -5,6 +5,12 @@ from app.models.agent import Agent
 from app.models.agent_knowledge_binding import AgentKnowledgeBinding
 from app.models.agent_memory import AgentMemory
 from app.models.document_chunk import DocumentChunk
+from app.models.evaluation_case import EvaluationCase
+from app.models.evaluation_case_result import EvaluationCaseResult
+from app.models.evaluation_dataset import EvaluationDataset
+from app.models.evaluation_job import EvaluationJob
+from app.models.evaluation_run import EvaluationRun
+from app.models.evaluation_suite import EvaluationSuite
 from app.models.execution import AgentExecution
 from app.models.knowledge_base import KnowledgeBase
 from app.models.knowledge_document import KnowledgeDocument
@@ -31,6 +37,12 @@ __all__ = [
     "AgentToolBinding",
     "Base",
     "DocumentChunk",
+    "EvaluationCase",
+    "EvaluationCaseResult",
+    "EvaluationDataset",
+    "EvaluationJob",
+    "EvaluationRun",
+    "EvaluationSuite",
     "KnowledgeBase",
     "KnowledgeDocument",
     "LangGraphCheckpoint",

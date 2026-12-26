@@ -115,6 +115,7 @@ def test_alembic_configuration_and_offline_postgres_sql(
     script = ScriptDirectory.from_config(cfg)
     revisions = [rev.revision for rev in script.walk_revisions()]
     assert revisions == [
+        "0009_add_evaluation_and_benchmarking",
         "0008_add_observability_tables",
         "0007_add_durable_execution_and_approvals",
         "0006_add_rag_and_memory",
@@ -160,6 +161,24 @@ def test_alembic_configuration_and_offline_postgres_sql(
     assert "CREATE TABLE langgraph_checkpoint_writes" in generated_sql
     assert "CREATE TABLE workflow_execution_events" in generated_sql
     assert "CREATE TABLE worker_heartbeats" in generated_sql
+    assert "CREATE TABLE evaluation_datasets" in generated_sql
+    assert "CREATE TABLE evaluation_cases" in generated_sql
+    assert "CREATE TABLE evaluation_suites" in generated_sql
+    assert "CREATE TABLE evaluation_runs" in generated_sql
+    assert "CREATE TABLE evaluation_case_results" in generated_sql
+    assert "CREATE TABLE evaluation_jobs" in generated_sql
+    assert "ON DELETE SET NULL (dataset_id)" in generated_sql
+    assert "ON DELETE SET NULL (suite_id)" in generated_sql
+    assert "ON DELETE SET NULL (case_id)" in generated_sql
+    assert generated_sql.count("fk_eval_runs_dataset_owner") == 1
+    assert generated_sql.count("fk_eval_runs_suite_owner") == 1
+    assert generated_sql.count("fk_eval_case_results_case_owner") == 1
+    assert "ck_evaluation_datasets_ck_" not in generated_sql
+    assert "ck_evaluation_cases_ck_" not in generated_sql
+    assert "ck_evaluation_suites_ck_" not in generated_sql
+    assert "ck_evaluation_runs_ck_" not in generated_sql
+    assert "ck_evaluation_case_results_ck_" not in generated_sql
+    assert "ck_evaluation_jobs_ck_" not in generated_sql
     assert "is_admin" in generated_sql
     assert "ix_wf_events_exec_created" in generated_sql
     assert "ix_worker_hb_status_last" in generated_sql
@@ -203,6 +222,12 @@ def test_alembic_configuration_and_offline_postgres_sql(
         "langgraph_checkpoint_writes",
         "workflow_execution_events",
         "worker_heartbeats",
+        "evaluation_datasets",
+        "evaluation_cases",
+        "evaluation_suites",
+        "evaluation_runs",
+        "evaluation_case_results",
+        "evaluation_jobs",
         "workflow_steps",
         "knowledge_bases",
         "knowledge_documents",
@@ -220,6 +245,8 @@ def test_alembic_online_upgrade_and_downgrade_roundtrip(tmp_path: Path) -> None:
     cfg.set_main_option("script_location", str(backend_dir / "alembic"))
     cfg.set_main_option("sqlalchemy.url", f"sqlite+aiosqlite:///{db_file.as_posix()}")
 
+    command.upgrade(cfg, "head")
+    command.downgrade(cfg, "0008_add_observability_tables")
     command.upgrade(cfg, "head")
     command.downgrade(cfg, "0007_add_durable_execution_and_approvals")
     command.upgrade(cfg, "head")
@@ -316,3 +343,64 @@ def test_0007_downgrade_blocks_incompatible_statuses_without_data_loss(tmp_path:
     with sqlite3.connect(db_file) as conn:
         kept_after = conn.execute("SELECT status FROM workflow_executions").fetchall()
         assert kept_after == [("succeeded",)]
+
+
+def test_ordinary_test_database_url_stays_isolated_from_pg_env(
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """Ordinary fixtures must not silently switch to AGENTFLOW_TEST_DATABASE_URL."""
+    monkeypatch.setenv(
+        "AGENTFLOW_TEST_DATABASE_URL",
+        "postgresql+asyncpg://placeholder:placeholder@127.0.0.1:5432/agentflow_test",
+    )
+    resolved_url = request.getfixturevalue("test_database_url")
+    assert resolved_url.startswith("sqlite+aiosqlite:///")
+
+
+def test_pg_schema_drift_detection() -> None:
+    """Detect stale alembic_version markers without flagging valid older revisions."""
+    from app.db.session import REQUIRED_TABLES
+    from tests.test_postgres_integration import _detect_schema_drift
+
+    head = "0009_add_evaluation_and_benchmarking"
+    all_required = set(REQUIRED_TABLES)
+
+    # Fresh empty database -> not drifted.
+    assert _detect_schema_drift(
+        current_revision=None,
+        head_revision=head,
+        app_tables=set(),
+    ) == (False, "")
+
+    # Healthy schema at head -> not drifted.
+    assert _detect_schema_drift(
+        current_revision=head,
+        head_revision=head,
+        app_tables=all_required,
+    ) == (False, "")
+
+    # Valid older revision with application tables present -> not drifted.
+    assert _detect_schema_drift(
+        current_revision="0006_add_rag_and_memory",
+        head_revision=head,
+        app_tables={"users", "workflows"},
+    ) == (False, "")
+
+    # Stale non-base marker with zero application tables -> drifted.
+    drifted_empty, msg_empty = _detect_schema_drift(
+        current_revision=head,
+        head_revision=head,
+        app_tables=set(),
+    )
+    assert drifted_empty is True
+    assert "zero application tables" in msg_empty
+
+    # Stale head marker missing evaluation_datasets -> drifted with table named.
+    drifted_partial, msg_partial = _detect_schema_drift(
+        current_revision=head,
+        head_revision=head,
+        app_tables=all_required - {"evaluation_datasets"},
+    )
+    assert drifted_partial is True
+    assert "evaluation_datasets" in msg_partial

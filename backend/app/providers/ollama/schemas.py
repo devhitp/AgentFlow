@@ -100,6 +100,7 @@ class OllamaChatRequest(BaseModel):
     stream: Literal[False] = False
     options: OllamaChatOptions
     tools: list[OllamaTool] | None = None
+    format: Literal["json"] | dict[str, Any] | None = None
 
 
 class OllamaChatResponse(BaseModel):

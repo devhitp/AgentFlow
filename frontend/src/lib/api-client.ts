@@ -32,6 +32,18 @@ import type {
 } from "@/types/knowledge";
 import type { OperationsOverview, ReadinessResponse } from "@/types/operations";
 import type {
+  EvaluationCase,
+  EvaluationCaseResult,
+  EvaluationDataset,
+  EvaluationJob,
+  EvaluationRun,
+  EvaluationSuite,
+  EvaluatorConfig,
+  EvaluatorMeta,
+  RunComparisonResponse,
+  SuiteThresholds,
+} from "@/types/evaluation";
+import type {
   ApprovalListResponse,
   ApprovalRequest,
   ApprovalStatus,
@@ -501,5 +513,162 @@ export const memoryApi = {
       `/api/agents/${encodeURIComponent(agentId)}/memories/${encodeURIComponent(memoryId)}`,
       { method: "DELETE" }
     );
+  },
+};
+
+export const evaluationsApi = {
+  listEvaluators(): Promise<{ items: EvaluatorMeta[]; total: number }> {
+    return apiRequest("/api/evaluations/evaluators", { method: "GET" });
+  },
+
+  listDatasets(): Promise<{ items: EvaluationDataset[]; total: number }> {
+    return apiRequest("/api/evaluations/datasets?limit=100", { method: "GET" });
+  },
+
+  getDataset(datasetId: string): Promise<EvaluationDataset> {
+    return apiRequest(`/api/evaluations/datasets/${encodeURIComponent(datasetId)}`, {
+      method: "GET",
+    });
+  },
+
+  createDataset(payload: {
+    name: string;
+    description?: string | null;
+    target_type?: "agent" | "workflow" | "both";
+    tags?: string[];
+  }): Promise<EvaluationDataset> {
+    return apiRequest("/api/evaluations/datasets", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteDataset(datasetId: string): Promise<void> {
+    return apiRequest(`/api/evaluations/datasets/${encodeURIComponent(datasetId)}`, {
+      method: "DELETE",
+    });
+  },
+
+  listCases(datasetId: string): Promise<{ items: EvaluationCase[]; total: number }> {
+    return apiRequest(`/api/evaluations/datasets/${encodeURIComponent(datasetId)}/cases?limit=200`, {
+      method: "GET",
+    });
+  },
+
+  addCases(
+    datasetId: string,
+    cases: {
+      case_key: string;
+      category?: string | null;
+      input_message: string;
+      expected_output?: string | null;
+      expected_tools?: string[] | null;
+      reference_context?: string | null;
+    }[]
+  ): Promise<EvaluationCase[]> {
+    return apiRequest(`/api/evaluations/datasets/${encodeURIComponent(datasetId)}/cases`, {
+      method: "POST",
+      body: JSON.stringify({ cases }),
+    });
+  },
+
+  updateCase(
+    datasetId: string,
+    caseId: string,
+    payload: { is_active?: boolean; expected_output?: string | null }
+  ): Promise<EvaluationCase> {
+    return apiRequest(
+      `/api/evaluations/datasets/${encodeURIComponent(datasetId)}/cases/${encodeURIComponent(caseId)}`,
+      { method: "PATCH", body: JSON.stringify(payload) }
+    );
+  },
+
+  deleteCase(datasetId: string, caseId: string): Promise<void> {
+    return apiRequest(
+      `/api/evaluations/datasets/${encodeURIComponent(datasetId)}/cases/${encodeURIComponent(caseId)}`,
+      { method: "DELETE" }
+    );
+  },
+
+  listSuites(): Promise<{ items: EvaluationSuite[]; total: number }> {
+    return apiRequest("/api/evaluations/suites?limit=100", { method: "GET" });
+  },
+
+  createSuite(payload: {
+    name: string;
+    description?: string | null;
+    evaluators: EvaluatorConfig[];
+    thresholds?: SuiteThresholds;
+    judge_provider?: string | null;
+    judge_model?: string | null;
+    judge_temperature?: number | null;
+    judge_max_tokens?: number | null;
+  }): Promise<EvaluationSuite> {
+    return apiRequest("/api/evaluations/suites", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteSuite(suiteId: string): Promise<void> {
+    return apiRequest(`/api/evaluations/suites/${encodeURIComponent(suiteId)}`, {
+      method: "DELETE",
+    });
+  },
+
+  listRuns(params: { limit?: number; offset?: number } = {}): Promise<{ items: EvaluationRun[]; total: number }> {
+    const limit = params.limit ?? 50;
+    const offset = params.offset ?? 0;
+    return apiRequest(`/api/evaluations/runs?limit=${limit}&offset=${offset}`, { method: "GET" });
+  },
+
+  getRun(runId: string): Promise<EvaluationRun> {
+    return apiRequest(`/api/evaluations/runs/${encodeURIComponent(runId)}`, { method: "GET" });
+  },
+
+  getRunJob(runId: string): Promise<EvaluationJob> {
+    return apiRequest(`/api/evaluations/runs/${encodeURIComponent(runId)}/job`, { method: "GET" });
+  },
+
+  listRunResults(runId: string): Promise<{ items: EvaluationCaseResult[]; total: number }> {
+    return apiRequest(`/api/evaluations/runs/${encodeURIComponent(runId)}/results?limit=200`, {
+      method: "GET",
+    });
+  },
+
+  submitRun(
+    payload: {
+      target_type: "agent";
+      target_id: string;
+      dataset_id: string;
+      suite_id: string;
+      label?: string | null;
+    },
+    idempotencyKey?: string
+  ): Promise<EvaluationRun> {
+    const headers: Record<string, string> = {};
+    if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
+    return apiRequest("/api/evaluations/runs", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+    });
+  },
+
+  cancelRun(runId: string): Promise<EvaluationRun> {
+    return apiRequest(`/api/evaluations/runs/${encodeURIComponent(runId)}/cancel`, {
+      method: "POST",
+    });
+  },
+
+  compareRuns(payload: {
+    baseline_run_id: string;
+    candidate_run_id: string;
+    score_delta_threshold?: number;
+  }): Promise<RunComparisonResponse> {
+    return apiRequest("/api/evaluations/compare", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
   },
 };
