@@ -1,4 +1,4 @@
-# AgentFlow — Development Roadmap (Sprint 0–11)
+# AgentFlow — Development Roadmap (v1.0.0 Complete)
 
 | Sprint | Focus | Status | Key Objectives & Deliverables |
 | --- | --- | --- | --- |
@@ -17,4 +17,5 @@
 | **Sprint 12** | Advanced Agent Orchestration | Complete | LangGraph parallel-safe state reducers & fan-out/fan-in DAGs, `supervisor` delegation node (`auto` JSON & `round_robin`, allowlist enforcement, loop detection, child `WorkflowStep` lineage via `0010`), bounded node retries/timeouts, `allowed_tools` narrowing, and React Flow supervisor/controls UI (`0b27ce3`). |
 | **Sprint 13** | Advanced Knowledge & RAG Intelligence | Complete | Added `.csv`/`.json`/`.html` extraction (`<script>`/`<style>` stripped), dialect-safe lexical keyword search, RRF hybrid retrieval with explicit fallback diagnostics, optional `LexicalOverlapReranker` with safe fallback, deterministic RAG evaluation endpoint (`P@K`, `R@K`, `MRR`, lexical grounding), and upgraded KB search diagnostics UI (`39c4940`). |
 | **Sprint 14** | Enterprise Platform & Governance | Complete | Added `organizations`, `organization_members`, and append-only `audit_logs` (`0011` with downgrade guard), explicit RBAC matrix (`owner`/`admin`/`developer`/`viewer`), uniform `404` tenant isolation, last-owner protection, usage/quota dashboard, 6 BFF routes, and `/governance` UI (`3fd833c`). |
-| **Sprint 15** | Deployment, Scalability & Operations | Complete | Added GitHub Actions CI (`.github/workflows/ci.yml`), multi-stage non-root Dockerfiles + `docker-compose.yml` (no hardcoded secrets; container builds unverified locally — Docker not installed), fail-closed production startup guards in `Settings`, and `docs/DEPLOYMENT.md`. |
+| **Sprint 15** | Deployment, Scalability & Operations | Complete | Added GitHub Actions CI (`.github/workflows/ci.yml`), multi-stage non-root Dockerfiles + `docker-compose.yml` (no hardcoded secrets; container builds unverified locally — Docker not installed), fail-closed production startup guards in `Settings`, and `docs/DEPLOYMENT.md` (`ef6bef8`). |
+| **Sprint 16** | Final Polish, E2E Testing & V1.0 Release | Complete | Bumped version to `1.0.0`, added full end-to-end journey test (`test_v1_e2e_journey.py`), updated `README.md`, `docs/ROADMAP.md`, and `docs/RELEASE_NOTES_V1.0.md`, and ran final backend, frontend, and security verification. |

@@ -27,7 +27,7 @@ def build_test_settings(database_url: str) -> Settings:
     """Build isolated Settings for test execution."""
     return Settings(
         app_name="AgentFlow API",
-        app_version="0.1.0",
+        app_version="1.0.0",
         environment="test",
         debug=False,
         log_level="WARNING",

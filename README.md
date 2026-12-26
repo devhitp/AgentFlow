@@ -1,54 +1,63 @@
-# AgentFlow
+# AgentFlow (v1.0.0)
 
 **AI Agent Management and Orchestration Platform**
 
 Official repository: https://github.com/devhitp/AgentFlow.git
 
-AgentFlow is an AI engineering platform for creating, configuring, executing, monitoring, and evaluating intelligent AI agents and multi-agent workflows — powered locally by Ollama and LangGraph.
+AgentFlow is an AI engineering platform for creating, configuring, executing, monitoring, governing, and evaluating intelligent AI agents and multi-agent workflows — powered locally by Ollama, LangGraph, and PostgreSQL + pgvector.
 
-## Current Development Status
+## Status: V1.0.0 Release
 
-**Sprint 11 — Production Readiness, Reliability & Engineering Excellence (Implemented; Pending Final Review & Live PG19 Re-run)**
+All roadmap sprints (`Sprint 0`–`Sprint 16`) are complete and committed locally on `master`. See [docs/RELEASE_NOTES_V1.0.md](docs/RELEASE_NOTES_V1.0.md) and [docs/ROADMAP.md](docs/ROADMAP.md) for full details.
 
-- **Sprint 0:** Monorepo (`frontend/`, `backend/`, `docs/`), FastAPI factory, `GET /health`, Next.js App Router + Tailwind + shadcn/ui shell.
-- **Sprint 1:** SQLAlchemy 2.x async (`asyncpg`), Alembic (`0001_create_users_table`), `User` model, Argon2id hashing, PyJWT access tokens, `/api/v1/auth/*`.
-- **Sprint 2:** `Agent` model (`0002_create_agents_table`), owner-scoped CRUD APIs under `/api/v1/agents`, HttpOnly cookie BFF bridge, `/login` & `/agents` UI.
-- **Sprint 3:** Provider abstraction (`backend/app/providers/`), native Ollama client, `agent_executions` (`0003`), Playground & execution history.
-- **Sprint 4:** Explicit tool registry (`calculator`, `current_datetime`), `agent_tool_bindings` & `agent_execution_tool_calls` (`0004`), bounded multi-round tool orchestration, Authorized Tools UI.
-- **Sprint 5:** Real `LangGraph` `StateGraph` orchestration engine (`backend/app/workflows/`), safe DAG validation, conditional routing DSL, prompt templates, step-by-step persistence (`0005`), `/workflows` UI.
-- **Sprint 6:** Embedding provider abstraction (`POST /api/embed`), PostgreSQL + `pgvector` schema & HNSW index (`0006`), safe PDF/TXT/Markdown extraction & chunking, explicit persistent agent memory, RAG source citations.
-- **Sprint 7:** Production visual workflow builder (`@xyflow/react`) with custom nodes, lossless bidirectional serialization, DAG pre-validation, bounded undo/redo, and visual execution trace (`0e57358`).
-- **Sprint 8:** Async `202 Accepted` enqueue with `Idempotency-Key`, DB-backed durable queue (`workflow_execution_jobs`), independent worker (`python -m app.worker`), `AsyncSQLAlchemyCheckpointSaver`, `approval` interrupt/resume, cooperative cancel, `/approvals` inbox (`0007`, `3658099`).
-- **Sprint 9:** Hardened DB pool & readiness (`/ready`), structured JSON/console logging with `X-Request-ID`, bounded metrics + Prometheus, `workflow_execution_events`, `worker_heartbeats`, `users.is_admin` (`0008`), `/operations` dashboard, live PostgreSQL 19 integration verification (`5/5` passed, `2c2e724`).
-- **Sprint 10:** Evaluation schema (`0009`), deeply immutable config/data snapshots, 12 safe deterministic evaluators + prompt-injection-resistant Ollama judge, isolated `run_agent_isolated()` execution, durable `evaluation_jobs`, regression comparison, 13 BFF routes, `/evaluations` UI (`3ee63f3`).
-- **Sprint 11:**
-  - Hardened remaining evaluation reliability (`F-04`–`F-10`): aligned `judge_max_tokens` (`64..4096`) and strict non-coercing judge JSON parsing; consistent job/worker cancellation telemetry; enum-constrained `status` query filters and server-side self-comparison guard (`400 self_comparison_not_allowed`); non-terminal comparison warnings; per-case evaluator exception isolation (`evaluator_runtime_error`); idempotency-key retention on network/`5xx` retries; accurate `Avg Pass Rate` scope labels; stable polling effect and deep-link loading on `/evaluations/compare`.
-  - Backend reliability: PostgreSQL `FOR UPDATE SKIP LOCKED` and conditional SQLite `UPDATE` in `WorkflowJobQueue.recover_expired_leases()`.
-  - Observability: explicit `metrics_scope: "process_local"` label on in-memory metrics, `agentflow_provider_latency_ms_avg` Prometheus gauge, worker lease-recovery/retry counter wiring, and cross-process DB-backed `evaluation_db` summary inside `/api/v1/operations/metrics`.
+## Key Capabilities
 
-> **Worker requirement:** Queued workflow executions **and** evaluation runs require running the independent worker process alongside the API:
-> `cd backend && python -m app.worker`
-
-> **Sprint 10 scope notes:** Unbounded Python `regex_match` evaluation (ReDoS risk) and isolated workflow evaluation execution (`400 workflow_eval_unsupported`) are intentionally deferred and documented rather than simulated. Live PostgreSQL 19 integration coverage consists of `8` `@pytest.mark.postgres` tests (including concurrent `evaluation_jobs` claiming and lease recovery) executed in a shell with `AGENTFLOW_TEST_DATABASE_URL` targeting `agentflow_test`.
+- **Authentication & Security:** Argon2id password hashing, PyJWT access tokens, HttpOnly cookie BFF proxy, fail-closed production config validation.
+- **Agent Registry & Execution:** Owner-scoped agents, native Ollama provider integration, bounded tool calling (`calculator`, `current_datetime`), per-node `allowed_tools` narrowing, persistent execution & tool-call history.
+- **Multi-Agent Orchestration (LangGraph):** Visual React Flow builder (`@xyflow/react`), sequential DAGs, conditional routing DSL, human-in-the-loop approvals, **parallel fan-out / fan-in** with safe state reducers, **supervisor-worker delegation** (`auto` JSON & `round_robin`, allowlist enforcement, loop detection, child step lineage), bounded retries & timeouts.
+- **Durable Execution & Workers:** Async `202` enqueue with `Idempotency-Key`, DB-backed queues with `FOR UPDATE SKIP LOCKED` lease recovery, `AsyncSQLAlchemyCheckpointSaver`, independent worker (`python -m app.worker`), cooperative cancellation.
+- **Advanced RAG & Memory:** Safe PDF, TXT, Markdown, CSV, JSON, and HTML ingestion, `pgvector` semantic search, dialect-safe lexical keyword search, **RRF hybrid retrieval**, optional local reranking, deterministic RAG evaluation (`P@K`, `R@K`, `MRR`, lexical grounding), and explicit persistent agent memory.
+- **Evaluation & Benchmarking:** Immutable snapshots, 12 deterministic evaluators + optional Ollama LLM judge, isolated `run_agent_isolated()` execution, durable evaluation queue, regression comparisons, and `/evaluations` UI.
+- **Enterprise Governance:** Organizations, RBAC (`owner`, `admin`, `developer`, `viewer`), uniform `404` tenant isolation, last-owner protection, usage/quota tracking, append-only sanitized audit logs, and `/governance` UI.
+- **Observability & Operations:** Structured JSON/console logs with `X-Request-ID`, `/health`, `/ready`, `/api/v1/operations/metrics` (`metrics_scope: "process_local"` + live DB-backed `evaluation_db` counters), Prometheus metrics (`agentflow_provider_latency_ms_avg`), GitHub Actions CI, Dockerfiles, and `docker-compose.yml`.
 
 ## Technology Stack
 
 | Layer | Technologies |
 | --- | --- |
-| Frontend | Next.js 16 (App Router), TypeScript, Tailwind CSS 4, shadcn/ui, React Flow (`@xyflow/react`), Lucide Icons, HttpOnly BFF route handlers |
-| Backend | Python 3.11+, FastAPI, Pydantic, SQLAlchemy 2.x Async, asyncpg, pgvector, pypdf, python-multipart, Alembic, LangGraph 1.3, httpx, PyJWT, argon2-cffi, Uvicorn |
+| Frontend | Next.js 16 (App Router), TypeScript, Tailwind CSS 4, shadcn/ui, React Flow (`@xyflow/react`), Lucide Icons |
+| Backend | Python 3.11+, FastAPI, Pydantic, SQLAlchemy 2.x Async, asyncpg, pgvector, pypdf, Alembic, LangGraph 1.3, httpx, PyJWT, argon2-cffi, Uvicorn |
 | Local LLM | Ollama native HTTP API (`http://127.0.0.1:11434`) |
-| Testing & QA | Pytest, pytest-asyncio, httpx2, aiosqlite (isolated unit/API tests), Ruff, ESLint, TypeScript |
-| Database | PostgreSQL 19 + pgvector (migrations `0001`–`0009` and `8/8` live integration tests verified against `agentflow_test`) |
+| Database | PostgreSQL 17/19 + pgvector (migrations `0001`–`0011`) |
+| Testing & CI | Pytest, pytest-asyncio, Ruff, ESLint, TypeScript, Node test runner, GitHub Actions |
 
-## Quick Start
+## Quick Start (Local)
 
-1. Copy `.env.example` to `.env`, configure `AGENTFLOW_DATABASE_URL`, generate a >= 32-char `AGENTFLOW_JWT_SECRET_KEY`, and check `AGENTFLOW_OLLAMA_BASE_URL`.
+1. Copy `.env.example` to `.env` and configure `AGENTFLOW_DATABASE_URL`, a 32+ char `AGENTFLOW_JWT_SECRET_KEY`, and `AGENTFLOW_OLLAMA_BASE_URL`.
 2. Start Ollama (models are never downloaded automatically).
-3. Apply migrations in `backend/`: `alembic upgrade head`.
-4. Start backend: `uvicorn app.main:app --reload --host 127.0.0.1 --port 8000`.
-5. Start durable workflow worker (separate terminal, in `backend/`): `python -m app.worker`.
+3. Apply migrations: `cd backend && .\.venv\Scripts\alembic.exe upgrade head`.
+4. Start API: `cd backend && .\.venv\Scripts\uvicorn.exe app.main:app --reload --host 127.0.0.1 --port 8000`.
+5. Start worker (separate terminal): `cd backend && .\.venv\Scripts\python.exe -m app.worker`.
 6. Start frontend: `cd frontend && npm install && npm run dev`.
-7. Sign in at `http://localhost:3000/login`, create agents at `/agents`, manage documents at `/knowledge`, build/run workflows at `/workflows`, review paused checkpoints at `/approvals`, run benchmarks at `/evaluations`, and monitor runtime health at `/operations`.
+7. Open `http://localhost:3000/login` — navigate `/agents`, `/workflows`, `/approvals`, `/knowledge`, `/evaluations`, `/governance`, and `/operations`.
 
-See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full documentation.
+## Testing
+
+```powershell
+# Backend
+Set-Location backend
+.\.venv\Scripts\ruff.exe check .
+.\.venv\Scripts\ruff.exe format --check .
+.\.venv\Scripts\python.exe -m pytest -v
+# Live PostgreSQL + pgvector tests (requires AGENTFLOW_TEST_DATABASE_URL -> agentflow_test)
+.\.venv\Scripts\python.exe -m pytest -v -m postgres
+
+# Frontend
+Set-Location frontend
+npm run lint
+npm run typecheck
+npm test
+npm run build
+```
+
+See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), and [docs/RELEASE_NOTES_V1.0.md](docs/RELEASE_NOTES_V1.0.md) for full documentation.

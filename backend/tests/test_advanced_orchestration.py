@@ -400,7 +400,7 @@ def test_migration_0010_roundtrip_and_downgrade_guard(
     cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
     cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
     cfg.set_main_option("sqlalchemy.url", db_url)
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, "0010_add_advanced_orchestration")
 
     async def _check_and_block() -> None:
         engine = create_async_engine(db_url)
@@ -444,5 +444,5 @@ def test_migration_0010_roundtrip_and_downgrade_guard(
 
     asyncio.run(_cleanup_row())
     command.downgrade(cfg, "0009_add_evaluation_and_benchmarking")
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, "0010_add_advanced_orchestration")
     assert WorkflowNode.__tablename__ == "workflow_nodes"

@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "AgentFlow API"
-    app_version: str = "0.1.0"
+    app_version: str = "1.0.0"
     environment: Environment = "development"
     debug: bool = False
     host: str = "127.0.0.1"

@@ -21,7 +21,7 @@ def test_health_endpoint_returns_ok_payload(client: TestClient) -> None:
     payload = response.json()
     assert payload["status"] == "ok"
     assert payload["service"] == "AgentFlow API"
-    assert payload["version"] == "0.1.0"
+    assert payload["version"] == "1.0.0"
     assert payload["environment"] == "test"
 
     parsed_timestamp = datetime.fromisoformat(payload["timestamp"])
