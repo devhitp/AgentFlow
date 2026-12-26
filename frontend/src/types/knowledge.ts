@@ -81,6 +81,11 @@ export interface KnowledgeSearchResponse {
   embedding_dimensions: number;
   results: RetrievedChunk[];
   duration_ms: number;
+  mode_requested?: "semantic" | "keyword" | "hybrid";
+  mode_used?: "semantic" | "keyword" | "hybrid";
+  reranked?: boolean;
+  insufficient_evidence?: boolean;
+  diagnostics?: Record<string, unknown>;
 }
 
 export interface AgentKnowledgeBinding {

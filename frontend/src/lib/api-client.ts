@@ -444,7 +444,14 @@ export const knowledgeApi = {
 
   search(
     kbId: string,
-    payload: { query: string; top_k?: number; similarity_threshold?: number }
+    payload: {
+      query: string;
+      top_k?: number;
+      similarity_threshold?: number;
+      mode?: "semantic" | "keyword" | "hybrid";
+      rerank?: boolean;
+      filename_contains?: string;
+    }
   ): Promise<KnowledgeSearchResponse> {
     return apiRequest<KnowledgeSearchResponse>(
       `/api/knowledge-bases/${encodeURIComponent(kbId)}/search`,

@@ -225,6 +225,11 @@ class KnowledgeService:
         query: str,
         top_k: int,
         similarity_threshold: float,
+        mode: str = "semantic",
+        rerank: bool = False,
+        document_ids: list[UUID] | None = None,
+        filename_contains: str | None = None,
+        page_number: int | None = None,
     ) -> SearchResultBundle:
         await self._get_owned_kb(owner_id=owner_id, kb_id=kb_id)
         return await self._retrieval_service.retrieve(
@@ -233,6 +238,11 @@ class KnowledgeService:
             query=query,
             top_k=top_k,
             similarity_threshold=similarity_threshold,
+            mode=mode,  # type: ignore[arg-type]
+            rerank=rerank,
+            document_ids=document_ids,
+            filename_contains=filename_contains,
+            page_number=page_number,
         )
 
     async def get_enabled_kb_ids_for_agent(self, *, owner_id: UUID, agent_id: UUID) -> list[UUID]:

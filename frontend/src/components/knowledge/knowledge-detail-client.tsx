@@ -105,6 +105,9 @@ export function KnowledgeDetailClient({ knowledgeBaseId }: KnowledgeDetailClient
 
   const [searchQuery, setSearchQuery] = useState("");
   const [topK, setTopK] = useState("5");
+  const [searchMode, setSearchMode] = useState<"semantic" | "keyword" | "hybrid">("hybrid");
+  const [rerank, setRerank] = useState(true);
+  const [filenameFilter, setFilenameFilter] = useState("");
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchResult, setSearchResult] = useState<KnowledgeSearchResponse | null>(null);
@@ -235,6 +238,9 @@ export function KnowledgeDetailClient({ knowledgeBaseId }: KnowledgeDetailClient
       const result = await knowledgeApi.search(knowledgeBaseId, {
         query: trimmed,
         top_k: Number.isFinite(parsedTopK) && parsedTopK > 0 ? Math.min(parsedTopK, 20) : 5,
+        mode: searchMode,
+        rerank,
+        ...(filenameFilter.trim() ? { filename_contains: filenameFilter.trim() } : {}),
       });
       setSearchResult(result);
     } catch (error) {
@@ -469,49 +475,88 @@ export function KnowledgeDetailClient({ knowledgeBaseId }: KnowledgeDetailClient
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-sm">
             <Search className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-            Semantic Search Test
+            Retrieval Diagnostics &amp; Search
           </CardTitle>
           <CardDescription>
-            Query indexed chunks using cosine similarity over PostgreSQL pgvector.
+            Test semantic (pgvector), lexical keyword, or RRF hybrid retrieval with optional local
+            reranking and filename filtering.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <form onSubmit={handleSearch} className="flex flex-col gap-3 sm:flex-row sm:items-end">
-            <div className="flex-1 space-y-1.5">
-              <Label htmlFor="kb-search-query">Query</Label>
+          <form onSubmit={handleSearch} className="space-y-3">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+              <div className="flex-1 space-y-1.5">
+                <Label htmlFor="kb-search-query">Query</Label>
+                <Input
+                  id="kb-search-query"
+                  placeholder="Ask a question to preview retrieved document chunks…"
+                  value={searchQuery}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                  disabled={searching}
+                />
+              </div>
+              <div className="w-32 space-y-1.5">
+                <Label htmlFor="kb-search-mode">Mode</Label>
+                <select
+                  id="kb-search-mode"
+                  value={searchMode}
+                  onChange={(event) =>
+                    setSearchMode(event.target.value as "semantic" | "keyword" | "hybrid")
+                  }
+                  disabled={searching}
+                  className="flex h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                >
+                  <option value="hybrid">Hybrid (RRF)</option>
+                  <option value="semantic">Semantic</option>
+                  <option value="keyword">Keyword</option>
+                </select>
+              </div>
+              <div className="w-24 space-y-1.5">
+                <Label htmlFor="kb-search-topk">Top K</Label>
+                <Input
+                  id="kb-search-topk"
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={topK}
+                  onChange={(event) => setTopK(event.target.value)}
+                  disabled={searching}
+                />
+              </div>
+              <Button type="submit" size="sm" className="h-9" disabled={searching}>
+                {searching ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    Searching…
+                  </>
+                ) : (
+                  <>
+                    <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                    Search
+                  </>
+                )}
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-4 text-xs">
+              <label className="flex items-center gap-2 text-muted-foreground">
+                <input
+                  type="checkbox"
+                  checked={rerank}
+                  onChange={(event) => setRerank(event.target.checked)}
+                  disabled={searching}
+                  className="h-3.5 w-3.5 rounded border-border"
+                />
+                Apply local lexical reranker
+              </label>
               <Input
-                id="kb-search-query"
-                placeholder="Ask a question to preview retrieved document chunks…"
-                value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
+                aria-label="Filter by filename"
+                placeholder="Filter filename contains…"
+                value={filenameFilter}
+                onChange={(event) => setFilenameFilter(event.target.value)}
                 disabled={searching}
+                className="h-8 w-56 text-xs"
               />
             </div>
-            <div className="w-24 space-y-1.5">
-              <Label htmlFor="kb-search-topk">Top K</Label>
-              <Input
-                id="kb-search-topk"
-                type="number"
-                min={1}
-                max={20}
-                value={topK}
-                onChange={(event) => setTopK(event.target.value)}
-                disabled={searching}
-              />
-            </div>
-            <Button type="submit" size="sm" className="h-9" disabled={searching}>
-              {searching ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  Searching…
-                </>
-              ) : (
-                <>
-                  <Search className="h-3.5 w-3.5" aria-hidden="true" />
-                  Search
-                </>
-              )}
-            </Button>
           </form>
 
           {searchError ? (
@@ -526,10 +571,18 @@ export function KnowledgeDetailClient({ knowledgeBaseId }: KnowledgeDetailClient
           {searchResult ? (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-muted-foreground">
-                <span>
-                  {searchResult.results.length}{" "}
-                  {searchResult.results.length === 1 ? "match" : "matches"} ·{" "}
-                  {searchResult.embedding_model} ({searchResult.embedding_dimensions}d)
+                <span className="flex flex-wrap items-center gap-2">
+                  <span>
+                    {searchResult.results.length}{" "}
+                    {searchResult.results.length === 1 ? "match" : "matches"} · mode:{" "}
+                    {searchResult.mode_used ?? "semantic"}
+                    {searchResult.reranked ? " · reranked" : ""}
+                  </span>
+                  {searchResult.insufficient_evidence ? (
+                    <Badge variant="outline" className="text-[10px]">
+                      insufficient evidence
+                    </Badge>
+                  ) : null}
                 </span>
                 <span>{searchResult.duration_ms} ms</span>
               </div>

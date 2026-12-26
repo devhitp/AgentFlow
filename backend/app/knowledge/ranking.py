@@ -70,3 +70,39 @@ def format_knowledge_context(
     if not included:
         return "", []
     return "".join(parts), included
+
+
+def reciprocal_rank_fusion(
+    *ranked_lists: list[RetrievedChunk],
+    k: int = 60,
+    top_k: int = 5,
+) -> list[RetrievedChunk]:
+    """Fuse multiple ranked chunk lists deterministically via Reciprocal Rank Fusion (RRF)."""
+    scores: dict[UUID, float] = {}
+    items: dict[UUID, RetrievedChunk] = {}
+    for ranked in ranked_lists:
+        for rank_idx, chunk in enumerate(ranked, start=1):
+            scores[chunk.chunk_id] = scores.get(chunk.chunk_id, 0.0) + (1.0 / (k + rank_idx))
+            if chunk.chunk_id not in items:
+                items[chunk.chunk_id] = chunk
+    if not scores:
+        return []
+    max_possible = sum(1.0 / (k + 1) for lst in ranked_lists if lst)
+    fused = sorted(scores.items(), key=lambda kv: (-kv[1], items[kv[0]].chunk_index))
+    result: list[RetrievedChunk] = []
+    for chunk_id, raw_score in fused[:top_k]:
+        c = items[chunk_id]
+        normalized = round(min(1.0, raw_score / max_possible), 4) if max_possible > 0 else 0.0
+        result.append(
+            RetrievedChunk(
+                chunk_id=c.chunk_id,
+                document_id=c.document_id,
+                knowledge_base_id=c.knowledge_base_id,
+                source_filename=c.source_filename,
+                page_number=c.page_number,
+                chunk_index=c.chunk_index,
+                text=c.text,
+                similarity_score=normalized,
+            )
+        )
+    return result

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -115,6 +115,11 @@ class KnowledgeSearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=4000)
     top_k: int = Field(default=5, ge=1, le=20)
     similarity_threshold: float = Field(default=0.25, ge=0.0, le=1.0)
+    mode: Literal["semantic", "keyword", "hybrid"] = "semantic"
+    rerank: bool = False
+    document_ids: list[UUID] | None = Field(default=None, max_length=50)
+    filename_contains: str | None = Field(default=None, max_length=120)
+    page_number: int | None = Field(default=None, ge=1)
 
     @field_validator("query")
     @classmethod
@@ -123,6 +128,24 @@ class KnowledgeSearchRequest(BaseModel):
         if not cleaned:
             raise ValueError("Search query cannot be empty")
         return cleaned
+
+
+class RagEvaluateRequest(KnowledgeSearchRequest):
+    relevant_chunk_ids: list[UUID] | None = Field(default=None, max_length=100)
+    relevant_document_ids: list[UUID] | None = Field(default=None, max_length=50)
+    expected_answer: str | None = Field(default=None, max_length=8000)
+    generated_answer: str | None = Field(default=None, max_length=8000)
+
+
+class RagEvaluateResponse(BaseModel):
+    knowledge_base_id: UUID
+    mode_requested: str
+    mode_used: str
+    reranked: bool
+    insufficient_evidence: bool
+    metrics: dict[str, Any]
+    results: list[RetrievedChunkResponse]
+    duration_ms: int
 
 
 class RetrievedChunkResponse(BaseModel):
@@ -142,6 +165,11 @@ class KnowledgeSearchResponse(BaseModel):
     embedding_dimensions: int
     results: list[RetrievedChunkResponse]
     duration_ms: int
+    mode_requested: str = "semantic"
+    mode_used: str = "semantic"
+    reranked: bool = False
+    insufficient_evidence: bool = False
+    diagnostics: dict[str, Any] = Field(default_factory=dict)
 
 
 class AgentKnowledgeBindingItem(BaseModel):

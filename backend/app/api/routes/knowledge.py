@@ -14,6 +14,7 @@ from app.api.deps import (
 )
 from app.core.errors import AppError
 from app.embeddings.base import EmbeddingError
+from app.knowledge.rag_eval import compute_rag_metrics
 from app.knowledge.schemas import (
     AgentKnowledgeBindingsResponse,
     AgentKnowledgeBindingsUpdateRequest,
@@ -27,6 +28,8 @@ from app.knowledge.schemas import (
     KnowledgeBaseUpdate,
     KnowledgeSearchRequest,
     KnowledgeSearchResponse,
+    RagEvaluateRequest,
+    RagEvaluateResponse,
     RetrievedChunkResponse,
 )
 from app.models.knowledge_document import KnowledgeDocument
@@ -275,11 +278,75 @@ async def search_knowledge_base(
         query=payload.query,
         top_k=payload.top_k,
         similarity_threshold=payload.similarity_threshold,
+        mode=payload.mode,
+        rerank=payload.rerank,
+        document_ids=payload.document_ids,
+        filename_contains=payload.filename_contains,
+        page_number=payload.page_number,
     )
     return KnowledgeSearchResponse(
         knowledge_base_id=knowledge_base_id,
         embedding_model=bundle.embedding_model,
         embedding_dimensions=bundle.embedding_dimensions,
+        duration_ms=bundle.duration_ms,
+        mode_requested=bundle.mode_requested,
+        mode_used=bundle.mode_used,
+        reranked=bundle.reranked,
+        insufficient_evidence=bundle.insufficient_evidence,
+        diagnostics=bundle.diagnostics,
+        results=[
+            RetrievedChunkResponse(
+                chunk_id=r.chunk_id,
+                document_id=r.document_id,
+                knowledge_base_id=r.knowledge_base_id,
+                source_filename=r.source_filename,
+                page_number=r.page_number,
+                chunk_index=r.chunk_index,
+                text=r.text,
+                similarity_score=r.similarity_score,
+            )
+            for r in bundle.results
+        ],
+    )
+
+
+@router.post(
+    "/knowledge-bases/{knowledge_base_id}/evaluate",
+    response_model=RagEvaluateResponse,
+    summary="Evaluate retrieval quality and lexical grounding against ground truth",
+)
+async def evaluate_knowledge_base(
+    knowledge_base_id: UUID,
+    payload: RagEvaluateRequest,
+    current_user: CurrentUser,
+    knowledge_service: KnowledgeServiceDep,
+) -> RagEvaluateResponse:
+    bundle = await knowledge_service.search_kb(
+        owner_id=current_user.id,
+        kb_id=knowledge_base_id,
+        query=payload.query,
+        top_k=payload.top_k,
+        similarity_threshold=payload.similarity_threshold,
+        mode=payload.mode,
+        rerank=payload.rerank,
+        document_ids=payload.document_ids,
+        filename_contains=payload.filename_contains,
+        page_number=payload.page_number,
+    )
+    metrics = compute_rag_metrics(
+        retrieved=bundle.results,
+        relevant_chunk_ids=payload.relevant_chunk_ids,
+        relevant_document_ids=payload.relevant_document_ids,
+        expected_answer=payload.expected_answer,
+        generated_answer=payload.generated_answer,
+    )
+    return RagEvaluateResponse(
+        knowledge_base_id=knowledge_base_id,
+        mode_requested=bundle.mode_requested,
+        mode_used=bundle.mode_used,
+        reranked=bundle.reranked,
+        insufficient_evidence=bundle.insufficient_evidence,
+        metrics=metrics,
         duration_ms=bundle.duration_ms,
         results=[
             RetrievedChunkResponse(
