@@ -53,6 +53,7 @@ export function buildDefaultNode(
     start: "Start",
     agent: "Agent",
     approval: "Approval",
+    supervisor: "Supervisor",
     condition: "Condition",
     end: "End",
   };
@@ -67,15 +68,24 @@ export function buildDefaultNode(
           ? "Final workflow output"
           : type === "approval"
             ? "Pause workflow for human review"
-            : type === "condition"
-              ? "Route branches using backend condition DSL"
-              : undefined,
+            : type === "supervisor"
+              ? "Coordinate and delegate tasks across worker agents"
+              : type === "condition"
+                ? "Route branches using backend condition DSL"
+                : undefined,
     agentId: null,
-    promptTemplate: type === "agent" ? "{{input.message}}" : undefined,
+    promptTemplate: type === "agent" || type === "supervisor" ? "{{input.message}}" : undefined,
+    maxRetries: type === "agent" || type === "supervisor" ? 0 : null,
+    allowedTools: [],
+    delegateAgentIds: type === "supervisor" ? [] : undefined,
+    maxDelegations: type === "supervisor" ? 3 : null,
+    delegationStrategy: type === "supervisor" ? "auto" : undefined,
     instructions:
       type === "approval"
         ? "Review the previous output and approve or reject continuation."
-        : undefined,
+        : type === "supervisor"
+          ? "Delegate sub-tasks to the best worker agent and synthesize the final answer."
+          : undefined,
     contextTemplate: type === "approval" ? "" : undefined,
     timeoutSeconds: type === "approval" ? null : undefined,
     conditionField: type === "condition" ? "last_output" : undefined,
@@ -192,6 +202,11 @@ export function workflowToFlow(
         agentModel: agent?.model_name ?? null,
         agentIsActive: agent?.is_active ?? null,
         promptTemplate: node.config?.prompt_template ?? "",
+        maxRetries: node.config?.max_retries ?? 0,
+        allowedTools: node.config?.allowed_tools ?? [],
+        delegateAgentIds: node.config?.delegate_agent_ids ?? [],
+        maxDelegations: node.config?.max_delegations ?? 3,
+        delegationStrategy: node.config?.delegation_strategy ?? "auto",
         instructions: node.config?.instructions ?? "",
         contextTemplate: node.config?.context_template ?? "",
         timeoutSeconds: node.config?.timeout_seconds ?? null,
@@ -394,12 +409,69 @@ export function flowToWorkflow(
           },
         };
       }
+      if (node.data.nodeType === "supervisor") {
+        const trimmedTemplate = node.data.promptTemplate?.trim() ?? "";
+        const instructions = node.data.instructions?.trim() || null;
+        const delegateIds = node.data.delegateAgentIds ?? [];
+        const maxDelegations =
+          typeof node.data.maxDelegations === "number" && node.data.maxDelegations >= 1
+            ? node.data.maxDelegations
+            : 3;
+        const maxRetries =
+          typeof node.data.maxRetries === "number" && node.data.maxRetries >= 0
+            ? node.data.maxRetries
+            : null;
+        const timeoutSeconds =
+          typeof node.data.timeoutSeconds === "number" && node.data.timeoutSeconds >= 1
+            ? node.data.timeoutSeconds
+            : null;
+        const allowedTools =
+          node.data.allowedTools && node.data.allowedTools.length > 0
+            ? node.data.allowedTools
+            : null;
+        return {
+          key: node.data.key.trim(),
+          type: "supervisor" as const,
+          agent_id: node.data.agentId ?? null,
+          config: {
+            prompt_template: trimmedTemplate || null,
+            instructions,
+            delegate_agent_ids: delegateIds,
+            max_delegations: maxDelegations,
+            delegation_strategy: node.data.delegationStrategy ?? "auto",
+            max_retries: maxRetries,
+            timeout_seconds: timeoutSeconds,
+            allowed_tools: allowedTools,
+          },
+        };
+      }
       const trimmedTemplate = node.data.promptTemplate?.trim() ?? "";
+      const agentRetries =
+        typeof node.data.maxRetries === "number" && node.data.maxRetries > 0
+          ? node.data.maxRetries
+          : null;
+      const agentTimeout =
+        typeof node.data.timeoutSeconds === "number" && node.data.timeoutSeconds >= 1
+          ? node.data.timeoutSeconds
+          : null;
+      const agentAllowedTools =
+        node.data.allowedTools && node.data.allowedTools.length > 0
+          ? node.data.allowedTools
+          : null;
+      const agentConfig =
+        trimmedTemplate || agentRetries !== null || agentTimeout !== null || agentAllowedTools
+          ? {
+              ...(trimmedTemplate ? { prompt_template: trimmedTemplate } : {}),
+              ...(agentRetries !== null ? { max_retries: agentRetries } : {}),
+              ...(agentTimeout !== null ? { timeout_seconds: agentTimeout } : {}),
+              ...(agentAllowedTools ? { allowed_tools: agentAllowedTools } : {}),
+            }
+          : null;
       return {
         key: node.data.key.trim(),
         type: "agent" as const,
         agent_id: node.data.agentId ?? null,
-        config: trimmedTemplate ? { prompt_template: trimmedTemplate } : null,
+        config: agentConfig,
       };
     });
 

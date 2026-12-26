@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Bot, Flag, GitBranch, Play, Plus, Search, ShieldCheck } from "lucide-react";
+import { Bot, Flag, GitBranch, Network, Play, Plus, Search, ShieldCheck } from "lucide-react";
 
 import { Input } from "@/components/ui/input";
 import type { EditorNodeType } from "@/lib/workflows/types";
@@ -30,6 +30,13 @@ const PALETTE_ITEMS: PaletteItem[] = [
     description: "Execute an owned active AI agent with tools & RAG.",
     icon: Bot,
     iconClass: "bg-muted text-foreground",
+  },
+  {
+    type: "supervisor",
+    label: "Supervisor",
+    description: "Delegate sub-tasks across specialized worker agents.",
+    icon: Network,
+    iconClass: "bg-violet-500/15 text-violet-600 dark:text-violet-400",
   },
   {
     type: "approval",

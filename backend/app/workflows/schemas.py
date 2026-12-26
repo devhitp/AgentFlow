@@ -11,8 +11,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.models.workflow_execution import WorkflowExecutionStatus
 from app.models.workflow_execution_approval import ApprovalStatus
 
-WorkflowNodeType = Literal["start", "agent", "approval", "end"]
+WorkflowNodeType = Literal["start", "agent", "approval", "supervisor", "end"]
 ConditionOperator = Literal["equals", "not_equals", "contains", "not_empty"]
+DelegationStrategy = Literal["auto", "round_robin"]
 
 MAX_WORKFLOW_NAME_LENGTH = 120
 MAX_WORKFLOW_DESC_LENGTH = 2000
@@ -22,6 +23,9 @@ MAX_RUN_INPUT_LENGTH = 16000
 MAX_APPROVAL_INSTRUCTIONS_LENGTH = 4000
 MAX_APPROVAL_TIMEOUT_SECONDS = 604800  # 7 days
 MAX_DECISION_COMMENT_LENGTH = 2000
+MAX_SUPERVISOR_DELEGATES = 8
+MAX_SUPERVISOR_DELEGATIONS = 6
+MAX_NODE_RETRIES = 3
 
 
 class EdgeCondition(BaseModel):
@@ -50,19 +54,56 @@ class EdgeCondition(BaseModel):
 
 
 class WorkflowNodeConfig(BaseModel):
-    """Strict configuration allowed on agent and approval nodes."""
+    """Strict configuration allowed on agent, supervisor, and approval nodes."""
 
     model_config = ConfigDict(extra="forbid")
 
-    # Agent node field
+    # Agent & supervisor node fields
     prompt_template: str | None = Field(default=None, max_length=MAX_PROMPT_TEMPLATE_LENGTH)
+    max_retries: int | None = Field(default=None, ge=0, le=MAX_NODE_RETRIES)
+    allowed_tools: list[str] | None = Field(default=None, max_length=32)
 
-    # Human approval node fields
+    # Supervisor delegation fields
+    delegate_agent_ids: list[UUID] | None = Field(default=None, max_length=MAX_SUPERVISOR_DELEGATES)
+    max_delegations: int | None = Field(default=None, ge=1, le=MAX_SUPERVISOR_DELEGATIONS)
+    delegation_strategy: DelegationStrategy | None = None
+
+    # Human approval (and optional supervisor instruction) fields
     display_name: str | None = Field(default=None, max_length=120)
     description: str | None = Field(default=None, max_length=500)
     instructions: str | None = Field(default=None, max_length=MAX_APPROVAL_INSTRUCTIONS_LENGTH)
     context_template: str | None = Field(default=None, max_length=MAX_PROMPT_TEMPLATE_LENGTH)
-    timeout_seconds: int | None = Field(default=None, ge=10, le=MAX_APPROVAL_TIMEOUT_SECONDS)
+    timeout_seconds: int | None = Field(default=None, ge=1, le=MAX_APPROVAL_TIMEOUT_SECONDS)
+
+    @field_validator("allowed_tools")
+    @classmethod
+    def normalize_allowed_tools(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for item in value:
+            name = item.strip()
+            if not name:
+                raise ValueError("Tool name in allowed_tools cannot be empty")
+            if name not in seen:
+                cleaned.append(name)
+                seen.add(name)
+        return cleaned
+
+    @field_validator("delegate_agent_ids")
+    @classmethod
+    def dedupe_delegates(cls, value: list[UUID] | None) -> list[UUID] | None:
+        if value is None:
+            return None
+        seen: set[UUID] = set()
+        cleaned: list[UUID] = []
+        for aid in value:
+            if aid in seen:
+                raise ValueError("Duplicate delegate_agent_id is not allowed")
+            seen.add(aid)
+            cleaned.append(aid)
+        return cleaned
 
 
 class WorkflowNodeCreate(BaseModel):
@@ -284,10 +325,12 @@ class WorkflowStepResponse(BaseModel):
     agent_id: UUID | None
     agent_name: str | None = None
     agent_execution_id: UUID | None
+    parent_step_id: UUID | None = None
     sequence_number: int
     status: str
     input_json: dict[str, Any] | None
     output_json: dict[str, Any] | None
+    task_metadata_json: dict[str, Any] | None = None
     duration_ms: int | None
     error_code: str | None
     error_message: str | None

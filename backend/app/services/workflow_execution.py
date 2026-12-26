@@ -136,7 +136,9 @@ class WorkflowExecutionService:
             owner_id=owner_id,
             nodes=node_schemas,
         )
-        executable_node_count = sum(1 for n in node_schemas if n.type in ("agent", "approval"))
+        executable_node_count = sum(
+            1 for n in node_schemas if n.type in ("agent", "approval", "supervisor")
+        )
 
         try:
             execution = await self._persistence.create_execution(
@@ -264,11 +266,12 @@ class WorkflowExecutionService:
             node_schemas = [node_model_to_schema(n) for n in workflow.nodes]
             edge_schemas = [edge_model_to_schema(e) for e in workflow.edges]
             self._validator.validate_graph(nodes=node_schemas, edges=edge_schemas)
-            await self._validator.validate_agent_ownership(
+            found_agents = await self._validator.validate_agent_ownership(
                 session=self._session,
                 owner_id=execution.owner_id,
                 nodes=node_schemas,
             )
+            agent_name_map = {aid: ag.name for aid, ag in found_agents.items()}
         except AppError as exc:
             await self._persistence.mark_terminal_failure(
                 execution=execution,
@@ -307,6 +310,7 @@ class WorkflowExecutionService:
             max_agent_steps=self._limits.max_agent_steps,
             max_state_bytes=self._limits.max_state_bytes,
             event_recorder=self._events,
+            agent_names=agent_name_map,
         )
         compiled_graph = self._compiler.compile(
             nodes=node_schemas,

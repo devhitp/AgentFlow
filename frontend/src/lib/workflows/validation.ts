@@ -101,12 +101,12 @@ export function validateWorkflowGraph(
       startKeys.push(node.key);
     } else if (node.type === "end") {
       endKeys.push(node.key);
-    } else if (node.type === "agent") {
+    } else if (node.type === "agent" || node.type === "supervisor") {
       if (!node.agent_id) {
         issues.push({
           id: `missing-agent-${node.key}`,
           severity: "error",
-          message: `Agent node '${node.key}' requires an owned active agent.`,
+          message: `${node.type === "supervisor" ? "Supervisor" : "Agent"} node '${node.key}' requires an owned active agent.`,
           nodeId: nodeIdByKey.get(node.key),
         });
       } else if (ownedAgents.length > 0) {
@@ -115,7 +115,7 @@ export function validateWorkflowGraph(
           issues.push({
             id: `unknown-agent-${node.key}`,
             severity: "error",
-            message: `Agent node '${node.key}' references an agent you do not own.`,
+            message: `Node '${node.key}' references an agent you do not own.`,
             nodeId: nodeIdByKey.get(node.key),
           });
         } else if (!agent.is_active) {
@@ -126,6 +126,17 @@ export function validateWorkflowGraph(
             nodeId: nodeIdByKey.get(node.key),
           });
         }
+      }
+      if (
+        node.type === "supervisor" &&
+        (!node.config?.delegate_agent_ids || node.config.delegate_agent_ids.length === 0)
+      ) {
+        issues.push({
+          id: `missing-delegates-${node.key}`,
+          severity: "error",
+          message: `Supervisor node '${node.key}' requires at least one delegate worker agent.`,
+          nodeId: nodeIdByKey.get(node.key),
+        });
       }
     }
   }
@@ -297,9 +308,15 @@ export function validateWorkflowGraph(
 
   const ancestors = computeAncestors([...nodeMap.keys()], reverseAdj);
 
-  // Validate conditional routing rules and priorities.
+  // Validate conditional routing rules, priorities, and parallel fan-out.
   for (const [sourceKey, outEdges] of outgoing.entries()) {
     if (outEdges.length > 1) {
+      const isParallelFanout = outEdges.every(
+        (e) => !e.condition && !e.is_default
+      );
+      if (isParallelFanout) {
+        continue;
+      }
       const defaults = outEdges.filter(
         (e) => e.is_default || e.condition?.is_default || !e.condition
       );

@@ -153,6 +153,45 @@ export function ExecutionNodeDetails({
             </pre>
           </div>
 
+          {(() => {
+            const delegatedSteps = (execution?.steps ?? []).filter(
+              (child) => child.parent_step_id === step.id
+            );
+            if (delegatedSteps.length === 0) return null;
+            return (
+              <div className="space-y-1.5 border-t border-border pt-3">
+                <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                  Delegated Sub-Tasks ({delegatedSteps.length})
+                </p>
+                <ul className="space-y-1.5">
+                  {delegatedSteps.map((child) => (
+                    <li
+                      key={child.id}
+                      className="rounded border border-border bg-muted/20 p-2 text-[10px]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-medium text-foreground">
+                          {child.agent_name ?? child.node_key}
+                        </span>
+                        <span className="shrink-0 font-mono text-muted-foreground">
+                          {formatDurationMs(child.duration_ms)}
+                        </span>
+                      </div>
+                      <p className="mt-1 truncate text-muted-foreground">
+                        Task: {String(child.input_json?.task ?? "—")}
+                      </p>
+                      <p className="mt-0.5 line-clamp-2 font-mono text-foreground">
+                        {child.status === "failed"
+                          ? `${child.error_code ?? "error"}: ${child.error_message ?? "failed"}`
+                          : String(child.output_json?.response ?? "—")}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            );
+          })()}
+
           {loadingDetails ? (
             <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />

@@ -1,8 +1,14 @@
 import type { Edge, Node } from "@xyflow/react";
 
-import type { ConditionOperator, WorkflowEdge, WorkflowExecutionStatus, WorkflowStep } from "@/types/workflow";
+import type {
+  ConditionOperator,
+  DelegationStrategy,
+  WorkflowEdge,
+  WorkflowExecutionStatus,
+  WorkflowStep,
+} from "@/types/workflow";
 
-export type EditorNodeType = "start" | "agent" | "approval" | "condition" | "end";
+export type EditorNodeType = "start" | "agent" | "approval" | "supervisor" | "condition" | "end";
 export type VisualExecutionStatus =
   | "idle"
   | "running"
@@ -22,6 +28,12 @@ export interface EditorNodeData extends Record<string, unknown> {
   agentModel?: string | null;
   agentIsActive?: boolean | null;
   promptTemplate?: string;
+  maxRetries?: number | null;
+  allowedTools?: string[];
+  // Supervisor delegation fields
+  delegateAgentIds?: string[];
+  maxDelegations?: number | null;
+  delegationStrategy?: DelegationStrategy;
   // Human approval node fields
   instructions?: string;
   contextTemplate?: string;
@@ -67,10 +79,15 @@ export interface EditorSnapshot {
 export interface FlowCompilationResult {
   nodes: {
     key: string;
-    type: "start" | "agent" | "approval" | "end";
+    type: "start" | "agent" | "approval" | "supervisor" | "end";
     agent_id: string | null;
     config: {
       prompt_template?: string | null;
+      max_retries?: number | null;
+      allowed_tools?: string[] | null;
+      delegate_agent_ids?: string[] | null;
+      max_delegations?: number | null;
+      delegation_strategy?: DelegationStrategy | null;
       display_name?: string | null;
       description?: string | null;
       instructions?: string | null;

@@ -203,8 +203,13 @@ class AgentExecutionService:
         owner_id: UUID,
         agent_id: UUID,
         message: str,
+        allowed_tools_override: set[str] | None = None,
     ) -> AgentExecution:
-        """Execute an active owned agent with optional RAG, memory, and tool calling."""
+        """Execute an active owned agent with optional RAG, memory, and tool calling.
+
+        If ``allowed_tools_override`` is supplied, effective tools are the intersection
+        of the agent's bound tools and the override (narrowing only, never escalating).
+        """
         agent, provider = await self._resolve_runnable_agent(owner_id=owner_id, agent_id=agent_id)
         (
             enabled_tool_names,
@@ -212,7 +217,12 @@ class AgentExecutionService:
             memory_context_text,
             knowledge_context_text,
             retrieval_meta,
-        ) = await self._prepare_agent_context(owner_id=owner_id, agent=agent, message=message)
+        ) = await self._prepare_agent_context(
+            owner_id=owner_id,
+            agent=agent,
+            message=message,
+            allowed_tools_override=allowed_tools_override,
+        )
 
         execution = AgentExecution(
             agent_id=agent.id,
@@ -284,10 +294,13 @@ class AgentExecutionService:
         owner_id: UUID,
         agent: Any,
         message: str,
+        allowed_tools_override: set[str] | None = None,
     ) -> tuple[set[str], tuple[Any, ...], str, str, dict[str, Any] | None]:
         enabled_tool_names = await self._tool_binding_service.get_enabled_tool_names(
             agent_id=agent.id
         )
+        if allowed_tools_override is not None:
+            enabled_tool_names = enabled_tool_names & allowed_tools_override
         enabled_tool_defs = tuple(self._tool_registry.get_definitions_for(enabled_tool_names))
 
         enabled_kb_ids: list[UUID] = []

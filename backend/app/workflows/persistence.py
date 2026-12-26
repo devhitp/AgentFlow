@@ -191,14 +191,18 @@ class WorkflowPersistenceService:
         agent_id: UUID | None,
         sequence_number: int,
         input_json: dict[str, Any],
+        parent_step_id: UUID | None = None,
+        task_metadata_json: dict[str, Any] | None = None,
     ) -> WorkflowStep:
         step = WorkflowStep(
             workflow_execution_id=workflow_execution_id,
             node_key=node_key,
             agent_id=agent_id,
+            parent_step_id=parent_step_id,
             sequence_number=sequence_number,
             status="running",
             input_json=input_json,
+            task_metadata_json=task_metadata_json,
             started_at=datetime.now(UTC),
         )
         self._session.add(step)
@@ -214,13 +218,15 @@ class WorkflowPersistenceService:
         agent_execution_id: UUID | None,
         output_json: dict[str, Any],
         duration_ms: int,
+        advance_completed: bool = True,
     ) -> None:
         step.status = "succeeded"
         step.agent_execution_id = agent_execution_id
         step.output_json = output_json
         step.duration_ms = max(0, duration_ms)
         step.completed_at = datetime.now(UTC)
-        execution.completed_nodes += 1
+        if advance_completed:
+            execution.completed_nodes += 1
         await self._session.commit()
 
     async def fail_step(

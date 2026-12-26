@@ -56,7 +56,9 @@ export function NodeConfigPanel({
     const data = selectedEdge.data ?? { priority: 0 };
     const isDefault = Boolean(data.isDefault);
     const hasCondition = Boolean(data.hasCondition);
-    const agentKeys = allNodes.filter((n) => n.data.nodeType === "agent").map((n) => n.data.key);
+    const agentKeys = allNodes
+      .filter((n) => n.data.nodeType === "agent" || n.data.nodeType === "supervisor")
+      .map((n) => n.data.key);
 
     return (
       <div className="space-y-4 text-xs">
@@ -351,6 +353,196 @@ export function NodeConfigPanel({
               <code className="font-mono text-foreground">{"{{input.message}}"}</code> and{" "}
               <code className="font-mono text-foreground">{"{{steps.<node_key>.output}}"}</code>.
             </p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-1">
+              <Label htmlFor="agent-timeout" className="text-[11px]">
+                Timeout (s)
+              </Label>
+              <Input
+                id="agent-timeout"
+                type="number"
+                min={1}
+                max={300}
+                value={data.timeoutSeconds ?? ""}
+                disabled={readOnly}
+                placeholder="default"
+                onChange={(event) =>
+                  onUpdateNode(node.id, {
+                    timeoutSeconds: event.target.value
+                      ? Number.parseInt(event.target.value, 10)
+                      : null,
+                  })
+                }
+                className="h-8 font-mono text-xs"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="agent-retries" className="text-[11px]">
+                Max retries
+              </Label>
+              <Input
+                id="agent-retries"
+                type="number"
+                min={0}
+                max={3}
+                value={data.maxRetries ?? 0}
+                disabled={readOnly}
+                onChange={(event) =>
+                  onUpdateNode(node.id, {
+                    maxRetries: Math.min(3, Math.max(0, Number.parseInt(event.target.value, 10) || 0)),
+                  })
+                }
+                className="h-8 font-mono text-xs"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="agent-allowed-tools" className="text-[11px]">
+              Allowed tools override (optional, comma-separated)
+            </Label>
+            <Input
+              id="agent-allowed-tools"
+              value={(data.allowedTools ?? []).join(", ")}
+              disabled={readOnly}
+              placeholder="Restrict to subset e.g. calculator, current_datetime"
+              onChange={(event) =>
+                onUpdateNode(node.id, {
+                  allowedTools: event.target.value
+                    .split(",")
+                    .map((s) => s.trim())
+                    .filter(Boolean),
+                })
+              }
+              className="h-8 font-mono text-[11px]"
+            />
+            <p className="text-[10px] text-muted-foreground">
+              Only narrows this agent&apos;s existing tool bindings; never grants new tools.
+            </p>
+          </div>
+        </div>
+      ) : null}
+
+      {data.nodeType === "supervisor" ? (
+        <div className="space-y-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="supervisor-agent" className="text-[11px]">
+              Supervisor agent
+            </Label>
+            <select
+              id="supervisor-agent"
+              value={data.agentId ?? ""}
+              disabled={readOnly}
+              onChange={(event) => {
+                const picked = ownedAgents.find((a) => a.id === event.target.value);
+                onUpdateNode(node.id, {
+                  agentId: picked?.id ?? null,
+                  agentName: picked?.name ?? null,
+                  agentProvider: picked?.provider ?? null,
+                  agentModel: picked?.model_name ?? null,
+                  agentIsActive: picked?.is_active ?? null,
+                });
+              }}
+              className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground"
+            >
+              <option value="">Select supervisor agent…</option>
+              {activeAgents.map((agent) => (
+                <option key={agent.id} value={agent.id}>
+                  {agent.name} ({agent.model_name})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label className="text-[11px]">Delegate worker agents</Label>
+            <div className="max-h-36 space-y-1 overflow-y-auto rounded-md border border-border bg-muted/20 p-2">
+              {activeAgents.length === 0 ? (
+                <p className="text-[10px] text-muted-foreground">No active agents available.</p>
+              ) : (
+                activeAgents.map((agent) => {
+                  const selectedList = data.delegateAgentIds ?? [];
+                  const checked = selectedList.includes(agent.id);
+                  return (
+                    <label key={agent.id} className="flex items-center gap-2 text-[11px]">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={readOnly}
+                        onChange={(event) => {
+                          const next = event.target.checked
+                            ? [...selectedList, agent.id]
+                            : selectedList.filter((id) => id !== agent.id);
+                          onUpdateNode(node.id, { delegateAgentIds: next });
+                        }}
+                        className="h-3.5 w-3.5 rounded border-border"
+                      />
+                      <span className="truncate">{agent.name}</span>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-1">
+              <Label htmlFor="supervisor-strategy" className="text-[11px]">
+                Strategy
+              </Label>
+              <select
+                id="supervisor-strategy"
+                value={data.delegationStrategy ?? "auto"}
+                disabled={readOnly}
+                onChange={(event) =>
+                  onUpdateNode(node.id, {
+                    delegationStrategy: event.target.value as "auto" | "round_robin",
+                  })
+                }
+                className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground"
+              >
+                <option value="auto">Auto (LLM JSON)</option>
+                <option value="round_robin">Round robin</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="supervisor-max-delegations" className="text-[11px]">
+                Max delegations
+              </Label>
+              <Input
+                id="supervisor-max-delegations"
+                type="number"
+                min={1}
+                max={6}
+                value={data.maxDelegations ?? 3}
+                disabled={readOnly}
+                onChange={(event) =>
+                  onUpdateNode(node.id, {
+                    maxDelegations: Math.min(
+                      6,
+                      Math.max(1, Number.parseInt(event.target.value, 10) || 1)
+                    ),
+                  })
+                }
+                className="h-8 font-mono text-xs"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="supervisor-instructions" className="text-[11px]">
+              Coordination instructions
+            </Label>
+            <Textarea
+              id="supervisor-instructions"
+              rows={2}
+              value={data.instructions ?? ""}
+              disabled={readOnly}
+              onChange={(event) => onUpdateNode(node.id, { instructions: event.target.value })}
+              className="text-xs"
+            />
           </div>
         </div>
       ) : null}

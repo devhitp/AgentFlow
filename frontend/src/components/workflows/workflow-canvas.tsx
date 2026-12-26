@@ -22,6 +22,7 @@ import { ConditionNode } from "@/components/workflows/condition-node";
 import { EndNode } from "@/components/workflows/end-node";
 import { NODE_DRAG_MIME } from "@/components/workflows/node-palette";
 import { StartNode } from "@/components/workflows/start-node";
+import { SupervisorNode } from "@/components/workflows/supervisor-node";
 import { WorkflowMinimap } from "@/components/workflows/workflow-minimap";
 import type { EditorEdge, EditorNode, EditorNodeType } from "@/lib/workflows/types";
 
@@ -29,6 +30,7 @@ const nodeTypes: NodeTypes = {
   start: StartNode,
   agent: AgentNode,
   approval: ApprovalNode,
+  supervisor: SupervisorNode,
   condition: ConditionNode,
   end: EndNode,
 };

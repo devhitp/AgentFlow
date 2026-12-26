@@ -9,13 +9,17 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 
 from app.workflows.executor import WorkflowNodeExecutor
-from app.workflows.routing import choose_next_node
+from app.workflows.routing import choose_next_node, is_default_edge
 from app.workflows.schemas import WorkflowEdgeCreate, WorkflowNodeCreate
 from app.workflows.state import WorkflowState
 
 
 class LangGraphWorkflowCompiler:
-    """Compiles a validated workflow DAG definition into a compiled LangGraph StateGraph."""
+    """Compiles a validated workflow DAG definition into a compiled LangGraph StateGraph.
+
+    Supports sequential chains, conditional routing, human approval interrupts,
+    supervisor-worker delegation nodes, and parallel fan-out / fan-in branches.
+    """
 
     def compile(
         self,
@@ -39,7 +43,6 @@ class LangGraphWorkflowCompiler:
         def _langgraph_target(key: str) -> str:
             return END if key in end_keys else key
 
-        # Register async node callables for agent and human-approval nodes.
         for node in nodes:
             if node.type == "agent":
 
@@ -50,6 +53,15 @@ class LangGraphWorkflowCompiler:
                     return _node_fn
 
                 graph.add_node(node.key, _make_agent_handler(node))
+            elif node.type == "supervisor":
+
+                def _make_supervisor_handler(bound_node: WorkflowNodeCreate):
+                    async def _supervisor_fn(state: WorkflowState) -> dict[str, Any]:
+                        return await node_executor.run_supervisor_node(bound_node, state)
+
+                    return _supervisor_fn
+
+                graph.add_node(node.key, _make_supervisor_handler(node))
             elif node.type == "approval":
 
                 def _make_approval_handler(bound_node: WorkflowNodeCreate):
@@ -60,25 +72,17 @@ class LangGraphWorkflowCompiler:
 
                 graph.add_node(node.key, _make_approval_handler(node))
 
-        # Wire START outgoing edges.
-        start_edges = outgoing[start_key]
-        if len(start_edges) == 1 and start_edges[0].condition is None:
-            graph.add_edge(START, _langgraph_target(start_edges[0].target))
-        else:
-            path_map = {e.target: _langgraph_target(e.target) for e in start_edges}
-
-            def _route_start(state: WorkflowState) -> str:
-                return choose_next_node(start_key, start_edges, state)
-
-            graph.add_conditional_edges(START, _route_start, path_map)
-
-        # Wire every executable node's (agent, approval) outgoing edges.
-        for key, node in node_map.items():
-            if node.type not in ("agent", "approval"):
-                continue
-            out_list = outgoing[key]
+        def _wire_outgoing(src_lg: str, src_key: str, out_list: list[WorkflowEdgeCreate]) -> None:
+            if not out_list:
+                return
+            is_parallel_fanout = len(out_list) > 1 and all(
+                e.condition is None and not is_default_edge(e) for e in out_list
+            )
             if len(out_list) == 1 and out_list[0].condition is None:
-                graph.add_edge(key, _langgraph_target(out_list[0].target))
+                graph.add_edge(src_lg, _langgraph_target(out_list[0].target))
+            elif is_parallel_fanout:
+                for edge in out_list:
+                    graph.add_edge(src_lg, _langgraph_target(edge.target))
             else:
                 path_map = {e.target: _langgraph_target(e.target) for e in out_list}
 
@@ -88,6 +92,13 @@ class LangGraphWorkflowCompiler:
 
                     return _router
 
-                graph.add_conditional_edges(key, _make_router(key, out_list), path_map)
+                graph.add_conditional_edges(src_lg, _make_router(src_key, out_list), path_map)
+
+        _wire_outgoing(START, start_key, outgoing[start_key])
+
+        for key, node in node_map.items():
+            if node.type not in ("agent", "approval", "supervisor"):
+                continue
+            _wire_outgoing(key, key, outgoing[key])
 
         return graph.compile(checkpointer=checkpointer)

@@ -503,3 +503,54 @@ test("approval node roundtrips cleanly and maps awaiting_approval/cancelled stat
   assert.equal(mapped.approval_1.status, "awaiting_approval");
   assert.equal(mapped.end.status, "idle");
 });
+
+test("supervisor node and parallel fan-out roundtrip cleanly", () => {
+  const leadAgent: Agent = { ...activeAgent, id: "sup-1", name: "Lead" };
+  const workerAgent: Agent = { ...activeAgent, id: "wrk-1", name: "Worker" };
+  const agents = [leadAgent, workerAgent];
+  const wf: Workflow = {
+    id: "wf-s12",
+    owner_id: "u1",
+    name: "Multi-agent",
+    description: null,
+    is_active: true,
+    agent_node_count: 2,
+    created_at: "2026-12-26T00:00:00Z",
+    updated_at: "2026-12-26T00:00:00Z",
+    nodes: [
+      { key: "start", type: "start", agent_id: null, config: null },
+      {
+        key: "lead",
+        type: "supervisor",
+        agent_id: "sup-1",
+        config: {
+          delegate_agent_ids: ["wrk-1"],
+          max_delegations: 2,
+          delegation_strategy: "round_robin",
+        },
+      },
+      { key: "b1", type: "agent", agent_id: "wrk-1", config: { allowed_tools: ["calculator"] } },
+      { key: "end", type: "end", agent_id: null, config: null },
+    ],
+    edges: [
+      { source: "start", target: "lead", condition: null, is_default: false, priority: 0 },
+      { source: "start", target: "b1", condition: null, is_default: false, priority: 0 },
+      { source: "lead", target: "end", condition: null, is_default: false, priority: 0 },
+      { source: "b1", target: "end", condition: null, is_default: false, priority: 0 },
+    ],
+  };
+
+  const flow = workflowToFlow(wf, agents);
+  const compiled = flowToWorkflow(flow.nodes, flow.edges);
+  assert.equal(compiled.errors.length, 0);
+  const lead = compiled.nodes.find((n) => n.key === "lead");
+  assert.equal(lead?.type, "supervisor");
+  assert.deepEqual(lead?.config?.delegate_agent_ids, ["wrk-1"]);
+  assert.equal(lead?.config?.delegation_strategy, "round_robin");
+  const issues = validateWorkflowGraph(flow.nodes, flow.edges, agents);
+  assert.equal(
+    issues.filter((i) => i.severity === "error").length,
+    0,
+    JSON.stringify(issues)
+  );
+});

@@ -108,11 +108,40 @@ class WorkflowValidationService:
                         node.config.description,
                         node.config.instructions,
                         node.config.context_template,
-                        node.config.timeout_seconds,
                     )
                 ):
                     raise _validation_error(
                         f"Agent node '{node.key}' cannot define approval configuration fields"
+                    )
+                if node.config is not None and any(
+                    v is not None
+                    for v in (
+                        node.config.delegate_agent_ids,
+                        node.config.max_delegations,
+                        node.config.delegation_strategy,
+                    )
+                ):
+                    raise _validation_error(
+                        f"Agent node '{node.key}' cannot define supervisor configuration fields"
+                    )
+                if (
+                    node.config is not None
+                    and node.config.timeout_seconds is not None
+                    and node.config.timeout_seconds > 300
+                ):
+                    raise _validation_error(
+                        f"Agent node '{node.key}' timeout_seconds cannot exceed 300"
+                    )
+            elif node.type == "supervisor":
+                if node.agent_id is None:
+                    raise _validation_error(f"Supervisor node '{node.key}' requires an agent_id")
+                if not node.config or not node.config.delegate_agent_ids:
+                    raise _validation_error(
+                        f"Supervisor node '{node.key}' requires at least one delegate_agent_id"
+                    )
+                if node.config.timeout_seconds is not None and node.config.timeout_seconds > 300:
+                    raise _validation_error(
+                        f"Supervisor node '{node.key}' timeout_seconds cannot exceed 300"
                     )
             elif node.type == "approval":
                 if node.agent_id is not None:
@@ -120,6 +149,27 @@ class WorkflowValidationService:
                 if node.config is not None and node.config.prompt_template is not None:
                     raise _validation_error(
                         f"Approval node '{node.key}' cannot define prompt_template"
+                    )
+                if node.config is not None and any(
+                    v is not None
+                    for v in (
+                        node.config.delegate_agent_ids,
+                        node.config.max_delegations,
+                        node.config.delegation_strategy,
+                        node.config.allowed_tools,
+                        node.config.max_retries,
+                    )
+                ):
+                    raise _validation_error(
+                        f"Approval node '{node.key}' cannot define agent or supervisor fields"
+                    )
+                if (
+                    node.config is not None
+                    and node.config.timeout_seconds is not None
+                    and node.config.timeout_seconds < 10
+                ):
+                    raise _validation_error(
+                        f"Approval node '{node.key}' timeout_seconds must be at least 10"
                     )
 
         if len(start_nodes) != 1:
@@ -209,13 +259,21 @@ class WorkflowValidationService:
         # Compute strict ancestors for template and condition validation.
         ancestors = _compute_ancestors(list(node_map.keys()), reverse_adj)
 
-        # Validate conditional routing unambiguity and priorities.
+        # Validate conditional routing unambiguity vs explicit parallel fan-out.
         for source_key, out_list in outgoing_edges.items():
             if len(out_list) <= 1:
                 if out_list and out_list[0].condition is not None:
                     self._validate_condition_field(
                         out_list[0].condition.field, source_key, node_map, ancestors
                     )
+                continue
+
+            # Multiple plain unconditional edges (no conditions, no explicit is_default)
+            # represent a parallel fan-out branch in LangGraph.
+            is_parallel_fanout = all(
+                e.condition is None and not is_default_edge(e) for e in out_list
+            )
+            if is_parallel_fanout:
                 continue
 
             defaults = [e for e in out_list if is_default_edge(e) or e.condition is None]
@@ -248,9 +306,13 @@ class WorkflowValidationService:
                     edge.condition.field, source_key, node_map, ancestors
                 )
 
-        # Validate prompt templates on agent nodes and context templates on approval nodes.
+        # Validate prompt templates on agent/supervisor nodes and context templates on approval.
         for node in nodes:
-            if node.type == "agent" and node.config is not None and node.config.prompt_template:
+            if (
+                node.type in ("agent", "supervisor")
+                and node.config is not None
+                and node.config.prompt_template
+            ):
                 self._validate_template(
                     template=node.config.prompt_template,
                     node_key=node.key,
@@ -292,7 +354,11 @@ class WorkflowValidationService:
             step_key = parse_step_reference(ref)
             if step_key is None:
                 continue
-            if step_key not in node_map or node_map[step_key].type not in ("agent", "approval"):
+            if step_key not in node_map or node_map[step_key].type not in (
+                "agent",
+                "approval",
+                "supervisor",
+            ):
                 raise _validation_error(
                     f"Template on node '{node_key}' references unknown node '{step_key}'",
                     code="unknown_template_reference",
@@ -320,7 +386,11 @@ class WorkflowValidationService:
                 f"Invalid condition field '{cleaned}' on edge from '{source_key}'. "
                 "Allowed: input.message, last_output, or steps.<node_key>.output."
             )
-        if step_key not in node_map or node_map[step_key].type not in ("agent", "approval"):
+        if step_key not in node_map or node_map[step_key].type not in (
+            "agent",
+            "approval",
+            "supervisor",
+        ):
             raise _validation_error(
                 f"Condition on '{source_key}' references unknown node '{step_key}'"
             )
@@ -336,8 +406,13 @@ class WorkflowValidationService:
         owner_id: UUID,
         nodes: list[WorkflowNodeCreate],
     ) -> dict[UUID, Agent]:
-        """Verify every agent node references an active agent owned by owner_id."""
-        agent_ids = {node.agent_id for node in nodes if node.type == "agent" and node.agent_id}
+        """Verify every agent/supervisor/delegate reference is an active owned agent."""
+        agent_ids: set[UUID] = set()
+        for node in nodes:
+            if node.type in ("agent", "supervisor") and node.agent_id:
+                agent_ids.add(node.agent_id)
+            if node.type == "supervisor" and node.config and node.config.delegate_agent_ids:
+                agent_ids.update(node.config.delegate_agent_ids)
         if not agent_ids:
             return {}
 

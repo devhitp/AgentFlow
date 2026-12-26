@@ -1,4 +1,5 @@
-export type WorkflowNodeType = "start" | "agent" | "approval" | "end";
+export type WorkflowNodeType = "start" | "agent" | "approval" | "supervisor" | "end";
+export type DelegationStrategy = "auto" | "round_robin";
 export type ConditionOperator = "equals" | "not_equals" | "contains" | "not_empty";
 export type WorkflowExecutionStatus =
   | "pending"
@@ -21,6 +22,11 @@ export interface EdgeCondition {
 
 export interface WorkflowNodeConfig {
   prompt_template?: string | null;
+  max_retries?: number | null;
+  allowed_tools?: string[] | null;
+  delegate_agent_ids?: string[] | null;
+  max_delegations?: number | null;
+  delegation_strategy?: DelegationStrategy | null;
   display_name?: string | null;
   description?: string | null;
   instructions?: string | null;
@@ -125,10 +131,12 @@ export interface WorkflowStep {
   agent_id: string | null;
   agent_name: string | null;
   agent_execution_id: string | null;
+  parent_step_id?: string | null;
   sequence_number: number;
   status: string;
   input_json: Record<string, unknown> | null;
   output_json: Record<string, unknown> | null;
+  task_metadata_json?: Record<string, unknown> | null;
   duration_ms: number | null;
   error_code: string | null;
   error_message: string | null;
