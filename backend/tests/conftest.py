@@ -24,7 +24,12 @@ from app.models import Base  # noqa: E402
 
 
 def build_test_settings(database_url: str) -> Settings:
-    """Build isolated Settings for test execution."""
+    """Build isolated Settings for test execution.
+
+    Registration is enabled and env file loading is disabled in the test
+    environment so API tests behave deterministically regardless of production
+    defaults loaded from the root ``.env`` file.
+    """
     return Settings(
         app_name="AgentFlow API",
         app_version="1.0.0",
@@ -36,6 +41,12 @@ def build_test_settings(database_url: str) -> Settings:
         jwt_secret_key=TEST_JWT_SECRET,
         jwt_algorithm="HS256",
         access_token_expire_minutes=30,
+        allow_registration=True,
+        # Tests issue many auth requests in-process; set the max allowed limit so
+        # the per-process rate limiter does not interfere with test isolation.
+        # Production default remains 10 attempts per window.
+        auth_rate_limit_max_attempts=1000,
+        _env_file=None,
     )
 
 

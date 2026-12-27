@@ -32,6 +32,7 @@ services:
       AGENTFLOW_OLLAMA_BASE_URL: ${AGENTFLOW_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       AGENTFLOW_REQUIRE_PGVECTOR_FOR_READINESS: "true"
       AGENTFLOW_LOG_FORMAT: json
+      AGENTFLOW_ALLOW_REGISTRATION: ${AGENTFLOW_ALLOW_REGISTRATION:-false}
     ports:
       - "127.0.0.1:8000:8000"
 
@@ -51,6 +52,7 @@ services:
       AGENTFLOW_CORS_ORIGINS: ${AGENTFLOW_CORS_ORIGINS:?Set AGENTFLOW_CORS_ORIGINS in .env}
       AGENTFLOW_OLLAMA_BASE_URL: ${AGENTFLOW_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       AGENTFLOW_LOG_FORMAT: json
+      AGENTFLOW_ALLOW_REGISTRATION: ${AGENTFLOW_ALLOW_REGISTRATION:-false}
     healthcheck:
       test: ["CMD-SHELL", "python -c 'import os, signal; os.kill(1, 0)'"]
       interval: 30s
@@ -65,7 +67,11 @@ services:
       api:
         condition: service_started
     environment:
-      AGENTFLOW_API_BASE_URL: http://api:8000
+      BACKEND_API_URL: http://api:8000
+      COOKIE_SECURE: "true"
+      # CSRF_SECRET signs CSRF tokens. Set a strong random value (>=32 chars).
+      # Required; dev fallback used only when unset locally. Never commit this value.
+      CSRF_SECRET: ${CSRF_SECRET:?CSRF_SECRET must be set (>=32 chars) - see .env.example}
     ports:
       - "127.0.0.1:3000:3000"
 

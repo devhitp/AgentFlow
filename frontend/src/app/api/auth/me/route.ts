@@ -1,3 +1,4 @@
+import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 
 import {
@@ -7,7 +8,7 @@ import {
   proxyJsonResponse,
 } from "@/lib/server/backend";
 
-export async function GET(): Promise<NextResponse> {
+export async function GET(request: NextRequest): Promise<NextResponse> {
   const token = await getSessionToken();
   if (!token) {
     return jsonError(401, "authentication_required", "Authentication required");
@@ -18,7 +19,7 @@ export async function GET(): Promise<NextResponse> {
       method: "GET",
       token,
     });
-    return proxyJsonResponse(backendResponse, { clearCookieOn401: true });
+    return proxyJsonResponse(backendResponse, { clearCookieOn401: true, request });
   } catch {
     return jsonError(502, "backend_unavailable", "Unable to reach the AgentFlow API service");
   }

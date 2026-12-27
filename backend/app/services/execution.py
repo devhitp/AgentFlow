@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -90,6 +91,8 @@ class ExecutionLimits:
     max_rounds: int = 5
     max_calls_per_execution: int = 10
     max_context_bytes: int = 32768
+    max_input_bytes: int = 16384
+    max_duration_seconds: int = 300
     knowledge_top_k: int = 5
     knowledge_similarity_threshold: float = 0.25
     knowledge_max_context_bytes: int = 12288
@@ -211,6 +214,12 @@ class AgentExecutionService:
         of the agent's bound tools and the override (narrowing only, never escalating).
         """
         agent, provider = await self._resolve_runnable_agent(owner_id=owner_id, agent_id=agent_id)
+        if len(message.encode("utf-8")) > self._limits.max_input_bytes:
+            raise AppError(
+                "Input message exceeds the maximum allowed size.",
+                code="input_too_large",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
         (
             enabled_tool_names,
             enabled_tool_defs,
@@ -240,18 +249,33 @@ class AgentExecutionService:
         execution.status = "running"
         await self._session.commit()
 
-        await self._execute_bounded_loop(
-            owner_id=owner_id,
-            agent=agent,
-            provider=provider,
-            message=message,
-            enabled_tool_names=enabled_tool_names,
-            enabled_tool_defs=enabled_tool_defs,
-            memory_context_text=memory_context_text,
-            knowledge_context_text=knowledge_context_text,
-            retrieval_meta=retrieval_meta,
-            persist_execution=execution,
-        )
+        try:
+            await asyncio.wait_for(
+                self._execute_bounded_loop(
+                    owner_id=owner_id,
+                    agent=agent,
+                    provider=provider,
+                    message=message,
+                    enabled_tool_names=enabled_tool_names,
+                    enabled_tool_defs=enabled_tool_defs,
+                    memory_context_text=memory_context_text,
+                    knowledge_context_text=knowledge_context_text,
+                    retrieval_meta=retrieval_meta,
+                    persist_execution=execution,
+                ),
+                timeout=self._limits.max_duration_seconds,
+            )
+        except asyncio.TimeoutError as exc:
+            await self._mark_failed(
+                execution,
+                error_code="execution_timeout",
+                error_message="Execution exceeded the maximum allowed duration.",
+            )
+            raise AppError(
+                "Execution exceeded the maximum allowed duration.",
+                code="execution_timeout",
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            ) from exc
         return await self._reload_with_tool_calls(execution.id)
 
     async def run_agent_isolated(
@@ -275,18 +299,37 @@ class AgentExecutionService:
             retrieval_meta,
         ) = await self._prepare_agent_context(owner_id=owner_id, agent=agent, message=message)
 
-        return await self._execute_bounded_loop(
-            owner_id=owner_id,
-            agent=agent,
-            provider=provider,
-            message=message,
-            enabled_tool_names=enabled_tool_names,
-            enabled_tool_defs=enabled_tool_defs,
-            memory_context_text=memory_context_text,
-            knowledge_context_text=knowledge_context_text,
-            retrieval_meta=retrieval_meta,
-            persist_execution=None,
-        )
+        try:
+            return await asyncio.wait_for(
+                self._execute_bounded_loop(
+                    owner_id=owner_id,
+                    agent=agent,
+                    provider=provider,
+                    message=message,
+                    enabled_tool_names=enabled_tool_names,
+                    enabled_tool_defs=enabled_tool_defs,
+                    memory_context_text=memory_context_text,
+                    knowledge_context_text=knowledge_context_text,
+                    retrieval_meta=retrieval_meta,
+                    persist_execution=None,
+                ),
+                timeout=self._limits.max_duration_seconds,
+            )
+        except asyncio.TimeoutError as exc:
+            return AgentLoopOutcome(
+                agent_id=agent.id,
+                provider=agent.provider,
+                model_name=agent.model_name,
+                status="failed",
+                output_message=None,
+                prompt_tokens=None,
+                completion_tokens=None,
+                total_duration_ms=None,
+                retrieval_metadata=retrieval_meta,
+                tool_calls=tuple(),
+                error_code="execution_timeout",
+                error_message="Execution exceeded the maximum allowed duration.",
+            )
 
     async def _prepare_agent_context(
         self,

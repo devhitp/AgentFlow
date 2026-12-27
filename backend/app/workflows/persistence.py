@@ -161,8 +161,16 @@ class WorkflowPersistenceService:
             return existing
 
         seq = await self.next_sequence_number(workflow_execution_id)
+        # Resolve owner from the parent execution so ownership is always populated.
+        exec_row = (
+            await self._session.execute(
+                select(WorkflowExecution).where(WorkflowExecution.id == workflow_execution_id)
+            )
+        ).scalar_one()
+        owner_id = exec_row.owner_id
         step = WorkflowStep(
             workflow_execution_id=workflow_execution_id,
+            owner_id=owner_id,
             node_key=node_key,
             agent_id=None,
             sequence_number=seq,
@@ -194,8 +202,15 @@ class WorkflowPersistenceService:
         parent_step_id: UUID | None = None,
         task_metadata_json: dict[str, Any] | None = None,
     ) -> WorkflowStep:
+        exec_row = (
+            await self._session.execute(
+                select(WorkflowExecution).where(WorkflowExecution.id == workflow_execution_id)
+            )
+        ).scalar_one()
+        owner_id = exec_row.owner_id
         step = WorkflowStep(
             workflow_execution_id=workflow_execution_id,
+            owner_id=owner_id,
             node_key=node_key,
             agent_id=agent_id,
             parent_step_id=parent_step_id,

@@ -88,11 +88,15 @@ def create_app(
         else build_embedding_provider(resolved_settings)
     )
 
+    is_production = resolved_settings.environment == "production"
     app = FastAPI(
         title=resolved_settings.app_name,
         version=resolved_settings.app_version,
         debug=resolved_settings.debug,
         lifespan=lifespan,
+        docs_url=None if is_production else "/docs",
+        redoc_url=None if is_production else "/redoc",
+        openapi_url=None if is_production else "/openapi.json",
     )
     app.state.settings = resolved_settings
     app.state.metrics = MetricsRegistry()

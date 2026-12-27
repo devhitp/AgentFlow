@@ -3,8 +3,10 @@ import { NextResponse } from "next/server";
 
 import {
   forwardToBackend,
+  generateCsrfToken,
   jsonError,
   proxyJsonResponse,
+  setCsrfCookie,
   setSessionCookie,
 } from "@/lib/server/backend";
 
@@ -35,7 +37,12 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       { authenticated: true, expires_in: tokenData.expires_in },
       { status: 200 }
     );
-    setSessionCookie(response, tokenData.access_token, tokenData.expires_in);
+    setSessionCookie(response, tokenData.access_token, tokenData.expires_in, request);
+
+    // Rotate CSRF token on every successful login to bind the session to a
+    // fresh token (L-05: always rotate, not only when an existing token exists).
+    setCsrfCookie(response, await generateCsrfToken(), request);
+
     return response;
   } catch {
     return jsonError(502, "backend_unavailable", "Unable to reach the AgentFlow API service");

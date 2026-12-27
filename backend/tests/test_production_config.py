@@ -65,5 +65,6 @@ def test_valid_production_settings_pass() -> None:
         database_url="postgresql+asyncpg://u:p@db.internal:5432/agentflow",
         jwt_secret_key=_STRONG_SECRET,
         cors_origins=["https://agentflow.internal"],
+        allow_registration=False,
     )
     assert cfg.resolved_log_format() == "json"

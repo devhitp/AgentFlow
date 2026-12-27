@@ -47,6 +47,7 @@ def _make_settings(database_url: str, *, admin_emails: list[str] | None = None) 
         jwt_algorithm="HS256",
         access_token_expire_minutes=30,
         admin_emails=admin_emails or [],
+        allow_registration=True,
     )
 
 
@@ -299,7 +300,6 @@ async def test_operations_api_owner_scoping_and_admin_authorization(tmp_path) ->
     db_file = tmp_path / "ops_authz.db"
     settings = _make_settings(
         f"sqlite+aiosqlite:///{db_file.as_posix()}",
-        admin_emails=["admin@example.com"],
     )
     manager = DatabaseManager(settings)
     async with manager.engine.begin() as conn:
@@ -315,6 +315,10 @@ async def test_operations_api_owner_scoping_and_admin_authorization(tmp_path) ->
             alice_id, alice_tok = await _register_and_login(client, "alice@example.com")
             _bob_id, bob_tok = await _register_and_login(client, "bob@example.com")
             _admin_id, admin_tok = await _register_and_login(client, "admin@example.com")
+            async with manager.session_factory() as session:
+                admin_user = await session.get(User, uuid_from(_admin_id))
+                admin_user.is_admin = True
+                await session.commit()
 
             # Seed an execution and event owned by Alice.
             async with manager.session_factory() as session:

@@ -366,7 +366,10 @@ async def test_execution_injects_rag_and_memory_and_never_auto_saves_conversatio
         assert "INACTIVE_SECRET_MEMORY" not in sent_msgs[1].content
         assert sent_msgs[2].role == "system"
         assert "UNTRUSTED REFERENCE DATA" in sent_msgs[2].content
-        assert "architecture.md, page 4" in sent_msgs[2].content
+        assert "architecture.md" in sent_msgs[2].content
+        assert "page 4" in sent_msgs[2].content
+        assert "<SOURCE" in sent_msgs[2].content
+        assert "</SOURCE>" in sent_msgs[2].content
         assert sent_msgs[3].role == "user"
         assert sent_msgs[3].content == "How is ownership enforced and what is 2+3?"
 

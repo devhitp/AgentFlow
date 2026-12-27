@@ -12,6 +12,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -63,6 +64,7 @@ class Agent(Base):
         CheckConstraint("length(trim(system_prompt)) > 0", name="system_prompt_not_empty"),
         CheckConstraint("length(trim(model_name)) > 0", name="model_name_not_empty"),
         CheckConstraint(f"provider IN ({_PROVIDER_SQL_VALUES})", name="provider_supported"),
+        Index("uq_agents_id_owner", "id", "owner_id", unique=True),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

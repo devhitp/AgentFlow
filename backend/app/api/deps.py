@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from ipaddress import ip_address, ip_network
 from typing import Annotated
 
 from fastapi import Depends, Request, status
@@ -12,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.metrics import MetricsRegistry
+from app.core.rate_limit import FixedWindowRateLimiter, RateLimitExceeded
 from app.db.session import DatabaseManager
 from app.embeddings.base import EmbeddingProvider
 from app.evaluations.evaluators.registry import (
@@ -98,6 +100,103 @@ def get_auth_service(
     settings: Annotated[Settings, Depends(get_app_settings)],
 ) -> AuthService:
     return AuthService(session=session, settings=settings)
+
+
+def _is_trusted_proxy(ip_str: str, trusted: list) -> bool:
+    """Return True if ip_str matches any trusted proxy entry (literal IP or CIDR)."""
+    try:
+        ip = ip_address(ip_str)
+    except ValueError:
+        return False
+    for entry in trusted:
+        if ip == entry:
+            return True
+        try:
+            if ip in entry:  # entry is an ip_network; ip_address.__contains__ supports this
+                return True
+        except TypeError:
+            pass  # entry is an ip_address; already compared above
+    return False
+
+
+def _client_ip(request: Request, settings: Settings) -> str:
+    """Resolve the client IP, honoring trusted proxies only.
+
+    Never trusts arbitrary client-supplied forwarding headers. X-Forwarded-For
+    is used only when the direct connection IP is a configured trusted proxy.
+
+    The proxy chain is walked right-to-left (from the IP the immediate trusted
+    proxy observed back toward the client): the rightmost untrusted entry is the
+    client IP. Consuming the leftmost entry would let a spoofing client behind a
+    trusted proxy forge its rate-limit identity.
+    """
+    direct = request.client.host if request.client else ""
+    trusted = [
+        (ip_network(entry.strip(), strict=False) if "/" in entry else ip_address(entry.strip()))
+        for entry in settings.trusted_proxy_ips
+    ]
+
+    if not _is_trusted_proxy(direct, trusted):
+        return direct
+
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if not forwarded:
+        return direct
+
+    entries = [e.strip() for e in forwarded.split(",") if e.strip()]
+    client = direct
+    for entry in reversed(entries):
+        if _is_trusted_proxy(entry, trusted):
+            # This entry is a trusted proxy; keep walking left.
+            continue
+        # First untrusted entry from the right is the client IP.
+        client = entry
+        break
+    return client
+
+
+def get_rate_limiter(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_app_settings)],
+) -> FixedWindowRateLimiter:
+    """Return the application's shared auth rate limiter (per app instance).
+
+    Stored on ``app.state`` so each app instance gets its own limiter; this keeps
+    test isolation intact since tests create a fresh app per test. Suitable for
+    the single-process uvicorn topology documented in docker-compose.yml.
+    """
+    limiter = getattr(request.app.state, "auth_rate_limiter", None)
+    if limiter is None:
+        limiter = FixedWindowRateLimiter(
+            max_attempts=settings.auth_rate_limit_max_attempts,
+            window_seconds=settings.auth_rate_limit_window_seconds,
+        )
+        request.app.state.auth_rate_limiter = limiter
+    return limiter
+
+
+async def enforce_auth_rate_limit(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_app_settings)],
+    limiter: Annotated[FixedWindowRateLimiter, Depends(get_rate_limiter)],
+) -> None:
+    """Enforce per-IP and per-email auth rate limits.
+
+    Applied to /auth/login and /auth/register. Returns 429 with Retry-After on
+    breach. The identifier used for the per-email limit is only recorded after
+    the request body has been parsed by the route handler; this dependency
+    enforces the per-IP limit, while routes enforce per-email separately.
+    """
+    ip = _client_ip(request, settings)
+    try:
+        limiter.record_attempt(scope="auth:ip", identifier=ip)
+    except RateLimitExceeded as exc:
+        raise AppError(
+            "Too many requests. Try again later.",
+            code="rate_limited",
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        ) from exc
 
 
 def get_agent_service(
@@ -338,10 +437,13 @@ def get_evaluation_run_service(
 
 
 def is_admin_user(user: User, settings: Settings) -> bool:
-    """Explicit fail-closed check: DB is_admin flag or configured AGENTFLOW_ADMIN_EMAILS."""
-    if getattr(user, "is_admin", False):
-        return True
-    return user.email.lower() in settings.admin_emails
+    """Explicit fail-closed check: DB is_admin flag only.
+
+    AGENTFLOW_ADMIN_EMAILS is deprecated (M-07): granting admin via an env
+    var bypasses audit-logged bootstrap provisioning. Only the DB
+    ``is_admin`` flag is honored.
+    """
+    return bool(getattr(user, "is_admin", False))
 
 
 async def get_current_user(

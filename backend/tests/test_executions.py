@@ -231,6 +231,24 @@ async def test_failed_execution_persists_failed_status_and_never_leaves_running(
         assert item["completed_at"] is not None
 
 
+async def test_execution_rejects_oversized_input_message(
+    test_settings: Settings,
+    db_manager: DatabaseManager,
+) -> None:
+    fake = FakeOllamaProvider()
+    async with await _make_client(test_settings, db_manager, fake) as client:
+        _, token = await _register_and_login(client, "oversize@example.com")
+        agent = await _create_agent(client, token)
+        headers = {"Authorization": f"Bearer {token}"}
+
+        res = await client.post(
+            f"/api/v1/agents/{agent['id']}/run",
+            json={"message": "x" * 20000},
+            headers=headers,
+        )
+        assert res.status_code == 422
+
+
 async def test_inactive_agent_missing_model_and_unavailable_ollama_handling(
     test_settings: Settings,
     db_manager: DatabaseManager,

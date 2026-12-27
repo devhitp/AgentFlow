@@ -188,8 +188,8 @@ class OrganizationService:
         except IntegrityError as exc:
             await self._session.rollback()
             raise AppError(
-                "An organization with this slug already exists.",
-                code="organization_slug_exists",
+                "An organization with these details already exists.",
+                code="organization_already_exists",
                 status_code=status.HTTP_409_CONFLICT,
             ) from exc
 
@@ -263,12 +263,12 @@ class OrganizationService:
             org_id=org_id, user_id=user_id, permission="org:delete"
         )
         await self.record_audit(
-            organization_id=None,
+            organization_id=org.id,
             actor_id=user_id,
             action="organization_deleted",
             resource_type="organization",
             resource_id=str(org.id),
-            metadata={"slug": org.slug},
+            metadata={"slug": org.slug, "organization_id": str(org.id)},
         )
         await self._session.delete(org)
         await self._session.commit()
@@ -336,19 +336,38 @@ class OrganizationService:
         await self._session.refresh(member)
         return member, target_user.email
 
-    async def _owner_count(self, org_id: UUID) -> int:
-        return int(
-            (
-                await self._session.execute(
-                    select(func.count())
-                    .select_from(OrganizationMember)
-                    .where(
-                        OrganizationMember.organization_id == org_id,
-                        OrganizationMember.role == "owner",
-                    )
-                )
-            ).scalar_one()
+    async def _lock_organization(self, org_id: UUID) -> Organization:
+        """Lock the organization row to serialize last-owner mutations.
+
+        Always acquire this lock before any OrganizationMember mutation that
+        could change the owner count, preventing TOCTOU races between the
+        owner-count check and the write. Lock ordering: organization row first,
+        then member rows, to avoid deadlocks.
+        """
+        result = await self._session.execute(
+            select(Organization).where(Organization.id == org_id).with_for_update()
         )
+        org = result.scalar_one_or_none()
+        if org is None:
+            raise _org_not_found()
+        return org
+
+    async def _owner_count(self, org_id: UUID) -> int:
+        """Count owners while locking owner member rows.
+
+        The caller must already hold the organization lock
+        (``_lock_organization``); this additionally locks owner rows so
+        concurrent transactions cannot pass the same count check.
+        """
+        result = await self._session.execute(
+            select(OrganizationMember.id)
+            .where(
+                OrganizationMember.organization_id == org_id,
+                OrganizationMember.role == "owner",
+            )
+            .with_for_update()
+        )
+        return len(result.scalars().all())
 
     async def update_member_role(
         self,
@@ -361,6 +380,9 @@ class OrganizationService:
         if new_role not in ORG_ROLES:
             raise AppError("Invalid role.", code="invalid_role", status_code=422)
         await self._require_membership(org_id=org_id, user_id=actor_id, permission="member:manage")
+        # Serialize last-owner mutations on the organization row before reading
+        # or mutating any member, preventing TOCTOU races.
+        await self._lock_organization(org_id)
         row = (
             await self._session.execute(
                 select(OrganizationMember, User.email)
@@ -369,6 +391,7 @@ class OrganizationService:
                     OrganizationMember.id == member_id,
                     OrganizationMember.organization_id == org_id,
                 )
+                .with_for_update()
             )
         ).first()
         if row is None:
@@ -396,12 +419,17 @@ class OrganizationService:
 
     async def remove_member(self, *, org_id: UUID, actor_id: UUID, member_id: UUID) -> None:
         await self._require_membership(org_id=org_id, user_id=actor_id, permission="member:manage")
+        # Serialize last-owner mutations on the organization row before reading
+        # or mutating any member, preventing TOCTOU races.
+        await self._lock_organization(org_id)
         member = (
             await self._session.execute(
-                select(OrganizationMember).where(
+                select(OrganizationMember)
+                .where(
                     OrganizationMember.id == member_id,
                     OrganizationMember.organization_id == org_id,
                 )
+                .with_for_update()
             )
         ).scalar_one_or_none()
         if member is None:

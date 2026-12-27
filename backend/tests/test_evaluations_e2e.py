@@ -82,6 +82,7 @@ def _make_settings(db_url: str) -> Settings:
         worker_lease_duration_seconds=30.0,
         worker_max_attempts=2,
         worker_retry_base_seconds=0.1,
+        allow_registration=True,
     )
 
 

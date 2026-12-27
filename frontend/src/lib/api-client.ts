@@ -70,10 +70,24 @@ export class ApiClientError extends Error {
   }
 }
 
+function getCsrfTokenFromCookie(): string | null {
+  if (typeof document === "undefined") return null;
+  const match = document.cookie.match(
+    /(?:^|; )\s*agentflow_csrf=([^;]*)/
+  );
+  return match ? match[1] : null;
+}
+
 async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
+  }
+  const method = (init.method ?? "GET").toUpperCase();
+  const isStateChanging = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
+  if (isStateChanging) {
+    const csrfToken = getCsrfTokenFromCookie();
+    if (csrfToken) headers.set("x-agentflow-csrf", csrfToken);
   }
 
   const response = await fetch(path, {

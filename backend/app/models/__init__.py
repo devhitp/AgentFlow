@@ -19,6 +19,7 @@ from app.models.langgraph_checkpoint import LangGraphCheckpoint, LangGraphCheckp
 from app.models.organization import Organization, OrganizationMember
 from app.models.tool_binding import AgentToolBinding
 from app.models.tool_call import AgentExecutionToolCall
+from app.models.revoked_token import RevokedToken
 from app.models.user import User
 from app.models.worker_heartbeat import WorkerHeartbeat
 from app.models.workflow import Workflow

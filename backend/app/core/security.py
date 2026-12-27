@@ -29,7 +29,7 @@ _PASSWORD_HASHER = PasswordHasher(
 # Pre-computed dummy hash used to equalize work when a login email does not exist.
 _DUMMY_PASSWORD_HASH = _PASSWORD_HASHER.hash("agentflow-timing-equalizer-placeholder")
 
-_REQUIRED_ACCESS_CLAIMS = ["sub", "exp", "iat", "jti", "type", "iss"]
+_REQUIRED_ACCESS_CLAIMS = ["sub", "exp", "iat", "jti", "type", "iss", "aud"]
 
 
 class TokenValidationError(Exception):
@@ -95,6 +95,7 @@ def create_access_token(
         "jti": str(uuid4()),
         "type": "access",
         "iss": settings.jwt_issuer,
+        "aud": settings.jwt_audience,
         "iat": int(now.timestamp()),
         "exp": int(expires_at.timestamp()),
     }
@@ -118,6 +119,7 @@ def decode_access_token(token: str, settings: Settings) -> TokenPayload:
             settings.jwt_secret_key.get_secret_value(),
             algorithms=[settings.jwt_algorithm],
             issuer=settings.jwt_issuer,
+            audience=settings.jwt_audience,
             options={"require": _REQUIRED_ACCESS_CLAIMS},
         )
     except ExpiredSignatureError as exc:

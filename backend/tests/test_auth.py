@@ -71,6 +71,98 @@ async def test_register_validation_redacts_password_in_error_details(
     assert response.json()["error"]["details"][0]["input"] == "[REDACTED]"
 
 
+async def test_register_rejects_weak_password(async_client: AsyncClient) -> None:
+    # 12 chars but all lowercase — fails complexity (no digit/upper/symbol).
+    response = await async_client.post(
+        "/api/v1/auth/register",
+        json={"email": "weak@example.com", "password": "alllowercase"},
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "weak_password"
+
+
+async def test_register_rejects_password_without_character_class(async_client: AsyncClient) -> None:
+    # No digit, no uppercase, no symbol — all missing.
+    response = await async_client.post(
+        "/api/v1/auth/register",
+        json={"email": "lowercase@example.com", "password": "alllowercase"},
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "weak_password"
+
+
+async def test_register_accepts_strong_password(async_client: AsyncClient) -> None:
+    response = await async_client.post(
+        "/api/v1/auth/register",
+        json={"email": "strong@example.com", "password": "Str0ng!Pass"},
+    )
+    assert response.status_code == 201, response.text
+
+
+async def test_jwt_access_token_includes_aud_claim(
+    async_client: AsyncClient,
+    db_manager: DatabaseManager,
+) -> None:
+    await async_client.post(
+        "/api/v1/auth/register",
+        json={"email": "aud@example.com", "password": "Str0ng!Pass"},
+    )
+    login = await async_client.post(
+        "/api/v1/auth/login",
+        json={"email": "aud@example.com", "password": "Str0ng!Pass"},
+    )
+    assert login.status_code == 200
+    token = login.json()["access_token"]
+
+    import jwt
+
+    claims = jwt.decode(
+        token,
+        options={"verify_signature": False},
+    )
+    assert claims["aud"] == "agentflow-api"
+
+
+async def test_jwt_with_wrong_audience_is_rejected(
+    async_client: AsyncClient,
+    db_manager: DatabaseManager,
+    test_settings: Settings,
+) -> None:
+    reg = await async_client.post(
+        "/api/v1/auth/register",
+        json={"email": "aud2@example.com", "password": "Str0ng!Pass2"},
+    )
+    user_id = reg.json()["id"]
+    login = await async_client.post(
+        "/api/v1/auth/login",
+        json={"email": "aud2@example.com", "password": "Str0ng!Pass2"},
+    )
+    assert login.status_code == 200
+
+    # Sign a token with the correct secret but a different audience; decode
+    # must reject it on aud mismatch (not just signature).
+    import jwt
+
+    tampered = jwt.encode(
+        {
+            "sub": user_id,
+            "jti": "wrong-aud-jti",
+            "type": "access",
+            "iss": test_settings.jwt_issuer,
+            "aud": "other-audience",
+            "iat": 1700000000,
+            "exp": 9999999999,
+        },
+        test_settings.jwt_secret_key.get_secret_value(),
+        algorithm=test_settings.jwt_algorithm,
+    )
+    response = await async_client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {tampered}"},
+    )
+    assert response.status_code == 401
+
+
 async def test_login_returns_jwt_access_token_and_metadata(
     async_client: AsyncClient,
     test_settings: Settings,
@@ -245,3 +337,49 @@ async def test_me_rejects_missing_invalid_expired_and_wrong_type_tokens(
         headers={"Authorization": f"Bearer {wrong_type}"},
     )
     assert wrong_type_resp.status_code == 401
+
+
+async def test_logout_revokes_token_and_rejects_subsequent_requests(
+    async_client: AsyncClient,
+) -> None:
+    await async_client.post(
+        "/api/v1/auth/register",
+        json={"email": "grace@example.com", "password": "SecurePassword123!"},
+    )
+    login = await async_client.post(
+        "/api/v1/auth/login",
+        json={"email": "grace@example.com", "password": "SecurePassword123!"},
+    )
+    assert login.status_code == 200
+    token = login.json()["access_token"]
+
+    # Token works before logout.
+    me = await async_client.get(
+        "/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert me.status_code == 200
+
+    # Logout revokes the token.
+    logout = await async_client.post(
+        "/api/v1/auth/logout", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert logout.status_code == 204
+
+    # Revoked token is rejected by /me.
+    me_after = await async_client.get(
+        "/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert me_after.status_code == 401
+
+    # Revoked token is rejected by a protected endpoint.
+    org = await async_client.post(
+        "/api/v1/organizations",
+        json={"name": "Acme", "slug": "acme", "max_agents": 5},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert org.status_code == 401
+
+
+async def test_logout_without_token_is_rejected(async_client: AsyncClient) -> None:
+    logout = await async_client.post("/api/v1/auth/logout")
+    assert logout.status_code == 401

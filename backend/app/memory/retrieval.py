@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from app.models.agent_memory import AgentMemory
+from app.security.prompt_injection import wrap_untrusted
 
 
 def format_memory_context(
@@ -20,7 +21,14 @@ def format_memory_context(
     included: list[AgentMemory] = []
 
     for memory in memories:
-        line = f"\n- [{memory.memory_type}] {memory.content}\n"
+        line = (
+            wrap_untrusted(
+                "MEMORY",
+                memory.content,
+                type=memory.memory_type,
+            )
+            + "\n"
+        )
         line_bytes = len(line.encode("utf-8"))
         if used_bytes + line_bytes > max_bytes:
             break

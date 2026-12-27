@@ -29,6 +29,7 @@ from alembic import command
 from app.core.config import Settings
 from app.core.security import hash_password
 from app.db.session import REQUIRED_TABLES, DatabaseManager
+from app.main import create_app
 from app.knowledge.retrieval import PgVectorRetrievalRepository
 from app.models import (
     DocumentChunk,
@@ -47,6 +48,7 @@ from app.models import (
     WorkflowExecutionJob,
 )
 from app.services.approval_service import ApprovalService
+from app.services.organization_service import OrganizationService
 from app.workflows.checkpointer import AsyncSQLAlchemyCheckpointSaver
 from app.workflows.events import ExecutionEventRecorder
 from app.workflows.queue import RetryPolicyConfig, WorkflowJobQueue
@@ -1001,6 +1003,148 @@ async def test_pg_concurrent_evaluation_job_claiming(pg_db: DatabaseManager) -> 
     assert len(set(non_null)) == 3
 
 
+async def test_pg_concurrent_last_owner_demotion_preserves_at_least_one_owner(
+    pg_db: DatabaseManager,
+) -> None:
+    """Concurrent attempts to demote the sole owner cannot leave zero owners.
+
+    Two transactions each read owner_count == 1, then both attempt to demote.
+    With FOR UPDATE locking on the organization row, only one transaction
+    succeeds; the other observes the updated count and raises a 409 conflict.
+    """
+    async with pg_db.session_factory() as session:
+        owner = User(email="pg-lo-a@example.com", hashed_password=hash_password("StrongPass123!"))
+        other = User(email="pg-lo-b@example.com", hashed_password=hash_password("StrongPass123!"))
+        session.add_all([owner, other])
+        await session.commit()
+        user_id_a, user_id_b = owner.id, other.id
+        org_id = owner.id  # placeholder, will be set below
+
+    # Create the organization via the API so membership is consistent.
+    app = create_app(settings=_pg_settings(str(pg_db.engine.url)))
+
+    async def demote_solo_owner(worker_id: str) -> str:
+        """Each worker runs its own transaction against the same live app state."""
+        async with pg_db.session_factory() as session:
+            svc = OrganizationService(session=session)
+            try:
+                await svc.update_member_role(
+                    org_id=org_id,
+                    actor_id=user_id_b,
+                    member_id=owner_member_id,
+                    new_role="admin",
+                )
+                return "demoted"
+            except Exception as exc:
+                return getattr(exc, "code", type(exc).__name__)
+
+    # The org must exist with exactly one owner before concurrency.
+    async with pg_db.session_factory() as session:
+        svc = OrganizationService(session=session)
+        # Register org through service path: create an org owned by user A.
+        org, _role = await svc.create_organization(
+            creator_id=user_id_a,
+            name="PG Last Owner Org",
+            slug=f"pg-lo-org-{user_id_a.hex[:8]}",
+        )
+        org_id = org.id
+        # Grant user B member:manage so it can attempt the demotion.
+        await svc.add_member(
+            org_id=org_id,
+            actor_id=user_id_a,
+            email="pg-lo-b@example.com",
+            role="admin",
+        )
+
+    # Resolve the owner's membership row id.
+    async with pg_db.session_factory() as session:
+        from sqlalchemy import select
+
+        from app.models.organization import OrganizationMember
+
+        res = await session.execute(
+            select(OrganizationMember.id).where(
+                OrganizationMember.organization_id == org_id,
+                OrganizationMember.user_id == user_id_a,
+            )
+        )
+        owner_member_id = res.scalar_one()
+
+    outcomes = await asyncio.gather(demote_solo_owner("w1"), demote_solo_owner("w2"))
+    demoted_count = sum(1 for o in outcomes if o == "demoted")
+
+    # Neither demotion may succeed: the sole owner cannot be demoted.
+    # Both concurrent attempts must be rejected with cannot_remove_last_owner.
+    assert demoted_count == 0, outcomes
+
+    # Verify the organization still has exactly one owner.
+    async with pg_db.session_factory() as session:
+        result = await session.execute(
+            text(
+                "SELECT COUNT(*) FROM organization_members "
+                "WHERE organization_id = :org_id AND role = 'owner'"
+            ),
+            {"org_id": str(org_id)},
+        )
+        owner_count = int(result.scalar_one())
+    assert owner_count == 1
+
+
+async def test_pg_concurrent_last_owner_removal_preserves_at_least_one_owner(
+    pg_db: DatabaseManager,
+) -> None:
+    """Concurrent attempts to remove the sole owner cannot leave zero owners."""
+    async with pg_db.session_factory() as session:
+        owner = User(email="pg-lr-a@example.com", hashed_password=hash_password("StrongPass123!"))
+        other = User(email="pg-lr-b@example.com", hashed_password=hash_password("StrongPass123!"))
+        session.add_all([owner, other])
+        await session.commit()
+        user_id_a, user_id_b = owner.id, other.id
+
+    app = create_app(settings=_pg_settings(str(pg_db.engine.url)))
+
+    async def remove_solo_owner(worker_id: str) -> str:
+        async with pg_db.session_factory() as session:
+            svc = OrganizationService(session=session)
+            try:
+                await svc.remove_member(org_id=org_id, actor_id=user_id_b, member_id=user_id_a)
+                return "removed"
+            except Exception as exc:
+                return getattr(exc, "code", type(exc).__name__)
+
+    async with pg_db.session_factory() as session:
+        svc = OrganizationService(session=session)
+        org, _role = await svc.create_organization(
+            creator_id=user_id_a,
+            name="PG Last Owner Removal Org",
+            slug=f"pg-lr-org-{user_id_a.hex[:8]}",
+        )
+        org_id = org.id
+        await svc.add_member(
+            org_id=org_id,
+            actor_id=user_id_a,
+            email="pg-lr-b@example.com",
+            role="admin",
+        )
+
+    outcomes = await asyncio.gather(remove_solo_owner("w1"), remove_solo_owner("w2"))
+    removed_count = sum(1 for o in outcomes if o == "removed")
+
+    # Neither removal may succeed: the sole owner cannot be removed.
+    assert removed_count == 0, outcomes
+
+    async with pg_db.session_factory() as session:
+        result = await session.execute(
+            text(
+                "SELECT COUNT(*) FROM organization_members "
+                "WHERE organization_id = :org_id AND role = 'owner'"
+            ),
+            {"org_id": str(org_id)},
+        )
+        owner_count = int(result.scalar_one())
+    assert owner_count == 1
+
+
 async def test_pg_concurrent_evaluation_lease_recovery(pg_db: DatabaseManager) -> None:
     from app.evaluations.queue import EvaluationJobQueue
 
@@ -1052,3 +1196,195 @@ async def test_pg_concurrent_evaluation_lease_recovery(pg_db: DatabaseManager) -
         assert refreshed is not None
         assert refreshed.status == "queued"
         assert refreshed.worker_id is None
+
+
+async def test_pg_audit_log_append_only_trigger_blocks_update_and_delete(pg_db: DatabaseManager) -> None:
+    """UPDATE and DELETE on audit_logs must be rejected at the DB layer."""
+    async with pg_db.engine.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO users (id, email, hashed_password, is_active, created_at, updated_at) "
+                "VALUES (:id, :email, :hashed_password, :is_active, :created_at, :updated_at)"
+            ),
+            {
+                "id": uuid4(),
+                "email": "pg-audit@example.com",
+                "hashed_password": hash_password("StrongPass123!"),
+                "is_active": True,
+                "created_at": datetime.now(UTC),
+                "updated_at": datetime.now(UTC),
+            },
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO audit_logs (id, organization_id, actor_id, action, resource_type, "
+                "resource_id, metadata_json, correlation_id, created_at) "
+                "VALUES (:id, NULL, NULL, :action, :resource_type, NULL, NULL, NULL, :created_at)"
+            ),
+            {
+                "id": uuid4(),
+                "action": "organization_deleted",
+                "resource_type": "organization",
+                "created_at": datetime.now(UTC),
+            },
+        )
+
+    for bad_sql in (
+        "UPDATE audit_logs SET action = 'tampered' WHERE action = 'organization_deleted'",
+        "DELETE FROM audit_logs WHERE action = 'organization_deleted'",
+    ):
+        with pytest.raises(Exception):
+            async with pg_db.engine.begin() as conn:
+                await conn.execute(text(bad_sql))
+
+
+async def test_pg_composite_owner_scoped_fks_block_cross_owner_rows(pg_db: DatabaseManager) -> None:
+    """Composite FKs must reject rows whose (id, owner_id) pair doesn't match the parent."""
+    async with pg_db.engine.begin() as conn:
+        alice_id = uuid4()
+        bob_id = uuid4()
+        wf_id = uuid4()
+        ex_id = uuid4()
+        agent_id = uuid4()
+        await conn.execute(
+            text(
+                "INSERT INTO users (id, email, hashed_password, is_active, created_at, updated_at) "
+                "VALUES (:id, :email, :hashed_password, :is_active, :created_at, :updated_at)"
+            ),
+            [
+                {
+                    "id": alice_id,
+                    "email": "pg-composite-a@example.com",
+                    "hashed_password": hash_password("StrongPass123!"),
+                    "is_active": True,
+                    "created_at": datetime.now(UTC),
+                    "updated_at": datetime.now(UTC),
+                },
+                {
+                    "id": bob_id,
+                    "email": "pg-composite-b@example.com",
+                    "hashed_password": hash_password("StrongPass123!"),
+                    "is_active": True,
+                    "created_at": datetime.now(UTC),
+                    "updated_at": datetime.now(UTC),
+                },
+            ],
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO workflows (id, owner_id, name, is_active, created_at, updated_at) "
+                "VALUES (:id, :owner_id, :name, :is_active, :created_at, :updated_at)"
+            ),
+            {
+                "id": wf_id,
+                "owner_id": alice_id,
+                "name": "Composite WF",
+                "is_active": True,
+                "created_at": datetime.now(UTC),
+                "updated_at": datetime.now(UTC),
+            },
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO agents (id, owner_id, name, system_prompt, provider, model_name, "
+                "is_active, temperature, max_tokens, created_at, updated_at) "
+                "VALUES (:id, :owner_id, :name, :system_prompt, :provider, :model_name, "
+                ":is_active, :temperature, :max_tokens, :created_at, :updated_at)"
+            ),
+            {
+                "id": agent_id,
+                "owner_id": alice_id,
+                "name": "Composite Agent",
+                "system_prompt": "hi",
+                "provider": "ollama",
+                "model_name": "phi3:mini",
+                "is_active": True,
+                "temperature": 0.2,
+                "max_tokens": 256,
+                "created_at": datetime.now(UTC),
+                "updated_at": datetime.now(UTC),
+            },
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO workflow_executions "
+                "(id, workflow_id, owner_id, status, input_json, total_nodes, completed_nodes, "
+                "attempt_count, max_attempts, created_at, updated_at) "
+                "VALUES (:id, :workflow_id, :owner_id, :status, CAST(:input_json AS json), "
+                ":total_nodes, :completed_nodes, :attempt_count, :max_attempts, :created_at, :updated_at)"
+            ),
+            {
+                "id": ex_id,
+                "workflow_id": wf_id,
+                "owner_id": alice_id,
+                "status": "queued",
+                "input_json": '{"message": "x"}',
+                "total_nodes": 1,
+                "completed_nodes": 0,
+                "attempt_count": 0,
+                "max_attempts": 3,
+                "created_at": datetime.now(UTC),
+                "updated_at": datetime.now(UTC),
+            },
+        )
+
+    async def insert_bad_row(sql: str, params: dict) -> None:
+        async with pg_db.engine.begin() as s:
+            await s.execute(text(sql), params)
+
+    bad_cases = (
+        # workflow_execution whose owner_id != workflow's owner_id.
+        (
+            "INSERT INTO workflow_executions "
+            "(id, workflow_id, owner_id, status, input_json, total_nodes, completed_nodes, "
+            "attempt_count, max_attempts, created_at, updated_at) "
+            "VALUES (:id, :workflow_id, :owner_id, :status, CAST(:input_json AS json), "
+            ":total_nodes, :completed_nodes, :attempt_count, :max_attempts, :created_at, :updated_at)",
+            {
+                "id": uuid4(),
+                "workflow_id": wf_id,
+                "owner_id": bob_id,
+                "status": "queued",
+                "input_json": '{"message": "x"}',
+                "total_nodes": 1,
+                "completed_nodes": 0,
+                "attempt_count": 0,
+                "max_attempts": 3,
+                "created_at": datetime.now(UTC),
+                "updated_at": datetime.now(UTC),
+            },
+        ),
+        # workflow_step whose owner_id != its execution's owner_id.
+        (
+            "INSERT INTO workflow_steps "
+            "(id, workflow_execution_id, owner_id, node_key, status, started_at) "
+            "VALUES (:id, :workflow_execution_id, :owner_id, :node_key, :status, :started_at)",
+            {
+                "id": uuid4(),
+                "workflow_execution_id": ex_id,
+                "owner_id": bob_id,
+                "node_key": "n1",
+                "status": "running",
+                "started_at": datetime.now(UTC),
+            },
+        ),
+        # agent execution whose owner_id != its agent's owner_id.
+        (
+            "INSERT INTO agent_executions "
+            "(id, agent_id, owner_id, input_message, model_name, provider, status, created_at) "
+            "VALUES (:id, :agent_id, :owner_id, :input_message, :model_name, :provider, :status, :created_at)",
+            {
+                "id": uuid4(),
+                "agent_id": agent_id,
+                "owner_id": bob_id,
+                "input_message": "hi",
+                "model_name": "phi3:mini",
+                "provider": "ollama",
+                "status": "pending",
+                "created_at": datetime.now(UTC),
+            },
+        ),
+    )
+    for sql, params in bad_cases:
+        with pytest.raises(Exception):
+            await insert_bad_row(sql, params)

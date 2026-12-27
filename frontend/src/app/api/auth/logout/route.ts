@@ -1,9 +1,11 @@
+import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 
-import { clearSessionCookie } from "@/lib/server/backend";
+import { clearCsrfCookie, clearSessionCookie } from "@/lib/server/backend";
 
-export async function POST(): Promise<NextResponse> {
+export async function POST(request: NextRequest): Promise<NextResponse> {
   const response = NextResponse.json({ authenticated: false }, { status: 200 });
-  clearSessionCookie(response);
+  clearSessionCookie(response, request);
+  clearCsrfCookie(response, request);
   return response;
 }

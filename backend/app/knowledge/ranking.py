@@ -6,6 +6,8 @@ import math
 from dataclasses import dataclass
 from uuid import UUID
 
+from app.security.prompt_injection import wrap_untrusted
+
 
 @dataclass(frozen=True, slots=True)
 class RetrievedChunk:
@@ -57,8 +59,15 @@ def format_knowledge_context(
     for idx, chunk in enumerate(chunks, start=1):
         page_label = f", page {chunk.page_number}" if chunk.page_number is not None else ""
         block = (
-            f"\n[Source {idx}: {chunk.source_filename}{page_label} "
-            f"(score={chunk.similarity_score:.2f})]\n{chunk.text}\n"
+            wrap_untrusted(
+                "SOURCE",
+                chunk.text,
+                index=str(idx),
+                filename=chunk.source_filename,
+                page=str(page_label.lstrip(", ")) if page_label else "",
+                score=f"{chunk.similarity_score:.2f}",
+            )
+            + "\n"
         )
         block_bytes = len(block.encode("utf-8"))
         if used_bytes + block_bytes > max_bytes:

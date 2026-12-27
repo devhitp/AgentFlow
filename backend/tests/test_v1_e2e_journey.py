@@ -17,6 +17,7 @@ async def test_v1_end_to_end_platform_journey(tmp_path: Path) -> None:
         database_url=db_url,
         jwt_secret_key="v1-e2e-test-secret-key-with-sufficient-entropy-012345",
         environment="test",
+        allow_registration=True,
     )
     app = create_app(settings=settings)
     async with (

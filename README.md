@@ -28,7 +28,7 @@ All roadmap sprints (`Sprint 0`–`Sprint 16`) are complete and committed locall
 | Frontend | Next.js 16 (App Router), TypeScript, Tailwind CSS 4, shadcn/ui, React Flow (`@xyflow/react`), Lucide Icons |
 | Backend | Python 3.11+, FastAPI, Pydantic, SQLAlchemy 2.x Async, asyncpg, pgvector, pypdf, Alembic, LangGraph 1.3, httpx, PyJWT, argon2-cffi, Uvicorn |
 | Local LLM | Ollama native HTTP API (`http://127.0.0.1:11434`) |
-| Database | PostgreSQL 17/19 + pgvector (migrations `0001`–`0011`) |
+| Database | PostgreSQL 17/19 + pgvector (migrations `0001`–`0012`) |
 | Testing & CI | Pytest, pytest-asyncio, Ruff, ESLint, TypeScript, Node test runner, GitHub Actions |
 
 ## Quick Start (Local)
@@ -61,3 +61,36 @@ npm run build
 ```
 
 See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), and [docs/RELEASE_NOTES_V1.0.md](docs/RELEASE_NOTES_V1.0.md) for full documentation.
+
+## Ollama Models (Required)
+
+AgentFlow requires the following Ollama models (never auto-downloaded):
+
+```powershell
+ollama pull phi3:mini          # LLM for agent execution
+ollama pull nomic-embed-text   # Embeddings for RAG/knowledge
+```
+
+Optional: `moondream:latest` for vision capabilities.
+
+## Security Limitations (V1.0)
+
+The following are accepted limitations for the single-instance local deployment model:
+
+1. **In-memory rate limiter** — per-process only; Redis upgrade needed for multi-instance.
+2. **No progressive login lockout** — fixed-window limiter provides basic protection.
+3. **No idle/sliding session timeout** — JWT expiry provides bounded lifetime.
+4. **No PostgreSQL RLS** — application-level owner scoping + composite FKs.
+5. **No refresh token rotation** — short-lived access tokens only.
+6. **JWT revocation sentinel concurrency** — fail-closed on same-second edge case.
+7. **Worker healthcheck** — Docker checks process liveness only, not DB connectivity.
+
+## PostgreSQL Integration Tests
+
+```powershell
+# Requires a disposable test database (never use production 'agentflow')
+$env:AGENTFLOW_TEST_DATABASE_URL="postgresql+asyncpg://agentflow_user:PASS@127.0.0.1:5432/agentflow_test"
+.\.venv\Scripts\python.exe -m pytest -v -m postgres
+```
+
+Tests must target `agentflow_test` only. The test suite enforces this via a safety check.

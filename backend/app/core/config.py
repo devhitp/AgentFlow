@@ -70,12 +70,34 @@ class Settings(BaseSettings):
     eval_max_output_bytes: int = Field(default=32768, ge=256, le=262144)
 
     # Authentication (JWT)
+    allow_registration: bool = Field(
+        default=False,
+        description="Whether public user registration is enabled. "
+        "Fail-closed: false by default; must be explicitly enabled.",
+    )
+    auth_rate_limit_max_attempts: int = Field(
+        default=10,
+        ge=1,
+        le=1000,
+        description="Maximum auth attempts per identifier per window.",
+    )
+    auth_rate_limit_window_seconds: int = Field(
+        default=60,
+        ge=1,
+        le=86400,
+        description="Auth rate-limiting window in seconds.",
+    )
+    trusted_proxy_ips: Annotated[list[str], NoDecode] = Field(
+        default_factory=list,
+        description="Trusted proxy IPs whose X-Forwarded-For is honored.",
+    )
     jwt_secret_key: SecretStr = Field(
         description="Secret key used to sign and verify JWT access tokens."
     )
     jwt_algorithm: JwtAlgorithm = "HS256"
     access_token_expire_minutes: int = Field(default=30, ge=1, le=1440)
     jwt_issuer: str = "agentflow-api"
+    jwt_audience: str = "agentflow-api"
 
     # Model Providers (Ollama)
     ollama_base_url: str = Field(
@@ -153,6 +175,18 @@ class Settings(BaseSettings):
                 return [str(item).strip() for item in parsed if str(item).strip()]
             return [origin.strip() for origin in raw.split(",") if origin.strip()]
         raise ValueError("AGENTFLOW_CORS_ORIGINS must be a list or comma-separated string")
+
+    @field_validator("trusted_proxy_ips", mode="before")
+    @classmethod
+    def parse_trusted_proxy_ips(cls, value: object) -> list[str]:
+        """Accept a comma-separated string or list of trusted proxy IPs/CIDRs."""
+        if value is None or value == "":
+            return []
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        if isinstance(value, str):
+            return [item.strip() for item in value.split(",") if item.strip()]
+        raise ValueError("AGENTFLOW_TRUSTED_PROXY_IPS must be a list or comma-separated string")
 
     @field_validator("admin_emails", mode="before")
     @classmethod
@@ -256,6 +290,11 @@ class Settings(BaseSettings):
             ):
                 raise ValueError(
                     "AGENTFLOW_JWT_SECRET_KEY appears to be a placeholder value in production"
+                )
+            if self.allow_registration:
+                raise ValueError(
+                    "AGENTFLOW_ALLOW_REGISTRATION must be false in production; "
+                    "public registration requires AGENTFLOW_ALLOW_REGISTRATION=false"
                 )
         return self
 

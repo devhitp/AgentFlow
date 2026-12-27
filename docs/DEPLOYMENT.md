@@ -20,6 +20,7 @@ Set via environment variables (never commit `.env`):
 - `AGENTFLOW_DEBUG=false` (enforced fail-closed at startup)
 - `AGENTFLOW_DATABASE_URL=postgresql+asyncpg://<user>:<pass>@<host>:5432/<db>` (SQLite is rejected outside `environment=test`)
 - `AGENTFLOW_JWT_SECRET_KEY=<32+ random bytes>` (placeholder strings are rejected in production)
+- `AGENTFLOW_ALLOW_REGISTRATION=true|false` (public registration switch; default `true` in development, must be `false` in production)
 - `AGENTFLOW_CORS_ORIGINS=https://your-domain.example` (wildcard `*` and empty values are rejected in production)
 - `AGENTFLOW_LOG_FORMAT=json`
 - `AGENTFLOW_REQUIRE_PGVECTOR_FOR_READINESS=true`
