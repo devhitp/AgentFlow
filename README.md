@@ -28,7 +28,7 @@ All roadmap sprints (`Sprint 0`â€“`Sprint 16`) are complete and committed locall
 | Frontend | Next.js 16 (App Router), TypeScript, Tailwind CSS 4, shadcn/ui, React Flow (`@xyflow/react`), Lucide Icons |
 | Backend | Python 3.11+, FastAPI, Pydantic, SQLAlchemy 2.x Async, asyncpg, pgvector, pypdf, Alembic, LangGraph 1.3, httpx, PyJWT, argon2-cffi, Uvicorn |
 | Local LLM | Ollama native HTTP API (`http://127.0.0.1:11434`) |
-| Database | PostgreSQL 17/19 + pgvector (migrations `0001`â€“`0012`) |
+| Database | PostgreSQL 17 (Docker, pgvector/pgvector:pg17) (migrations `0001`â€“`0012`) |
 | Testing & CI | Pytest, pytest-asyncio, Ruff, ESLint, TypeScript, Node test runner, GitHub Actions |
 
 ## Quick Start (Local)
@@ -60,6 +60,16 @@ npm test
 npm run build
 ```
 
+## Architecture Diagrams
+
+Detailed architecture diagrams are in [`docs/architecture/`](docs/architecture/):
+
+- [System Architecture](docs/architecture/system-architecture.md) — Full system topology with Mermaid diagrams
+- [Agent Execution Flow](docs/architecture/agent-execution-flow.md) — End-to-end agent execution sequence
+- [RAG Pipeline](docs/architecture/rag-pipeline.md) — Document ingestion through response generation
+- [Multi-Agent Workflow](docs/architecture/multi-agent-workflow.md) — DAG orchestration, fan-out/fan-in, supervisor delegation
+- [Security Architecture](docs/architecture/security-architecture.md) — Auth, RBAC, tenant isolation, AI safety
+
 See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), and [docs/RELEASE_NOTES_V1.0.md](docs/RELEASE_NOTES_V1.0.md) for full documentation.
 
 ## Ollama Models (Required)
@@ -84,6 +94,10 @@ The following are accepted limitations for the single-instance local deployment 
 5. **No refresh token rotation** â€” short-lived access tokens only.
 6. **JWT revocation sentinel concurrency** â€” fail-closed on same-second edge case.
 7. **Worker healthcheck** â€” Docker checks process liveness only, not DB connectivity.
+
+## PostgreSQL Identity
+
+AgentFlow uses **PostgreSQL 17** (Docker image `pgvector/pgvector:pg17`) as its application database. A native Windows PostgreSQL 19 installation may coexist on the development machine but is **not** an application dependency and is not used by the Docker Compose stack.
 
 ## PostgreSQL Integration Tests
 
