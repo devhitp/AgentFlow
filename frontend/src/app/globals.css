@@ -1,5 +1,9 @@
 @import "tailwindcss";
 
+/* Class-based dark variant so an explicit light/dark/system selection drives
+   Tailwind's `dark:` utilities instead of the OS media query alone. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 :root {
   --background: #ffffff;
   --foreground: #09090b;
@@ -20,26 +24,26 @@
   --ring: #71717a;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #09090b;
-    --foreground: #fafafa;
-    --card: #111114;
-    --card-foreground: #fafafa;
-    --sidebar: #0c0c0f;
-    --sidebar-foreground: #f4f4f5;
-    --primary: #fafafa;
-    --primary-foreground: #18181b;
-    --secondary: #18181b;
-    --secondary-foreground: #fafafa;
-    --muted: #18181b;
-    --muted-foreground: #a1a1aa;
-    --accent: #1c1c21;
-    --accent-foreground: #fafafa;
-    --accent-brand: #2dd4bf;
-    --border: #27272a;
-    --ring: #a1a1aa;
-  }
+/* Dark theme tokens are class-driven; the pre-paint theme script in
+   layout.tsx sets the .dark/.light class on <html> before first paint. */
+.dark {
+  --background: #09090b;
+  --foreground: #fafafa;
+  --card: #111114;
+  --card-foreground: #fafafa;
+  --sidebar: #0c0c0f;
+  --sidebar-foreground: #f4f4f5;
+  --primary: #fafafa;
+  --primary-foreground: #18181b;
+  --secondary: #18181b;
+  --secondary-foreground: #fafafa;
+  --muted: #18181b;
+  --muted-foreground: #a1a1aa;
+  --accent: #1c1c21;
+  --accent-foreground: #fafafa;
+  --accent-brand: #2dd4bf;
+  --border: #27272a;
+  --ring: #a1a1aa;
 }
 
 @theme inline {

@@ -1,15 +1,18 @@
 "use client";
 
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
-import { Menu } from "lucide-react";
+import { Menu, User } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import { authApi } from "@/lib/api-client";
 import { APP_CONFIG } from "@/lib/config";
+import type { UserProfile } from "@/types/agent";
 
 import { SidebarNav } from "./sidebar-nav";
+import { ThemeDropdown } from "./theme-dropdown";
 
 interface TopBarProps {
   pageTitle: string;
@@ -17,6 +20,14 @@ interface TopBarProps {
 
 export function TopBar({ pageTitle }: TopBarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [user, setUser] = useState<UserProfile | null>(null);
+
+  useEffect(() => {
+    authApi
+      .me()
+      .then((data) => setUser(data))
+      .catch(() => setUser(null));
+  }, []);
 
   return (
     <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between border-b border-border bg-background/95 px-4 backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:px-6">
@@ -48,8 +59,14 @@ export function TopBar({ pageTitle }: TopBarProps) {
       </div>
 
       <div className="flex items-center gap-2">
+        <ThemeDropdown />
         <Button asChild variant="outline" size="sm" className="h-7 px-2.5 text-xs">
-          <Link href="/login">Account</Link>
+          <Link href="/login" className="flex items-center gap-1.5">
+            <User className="h-3 w-3" aria-hidden="true" />
+            <span className="max-w-[120px] truncate">
+              {user ? user.email : "Account"}
+            </span>
+          </Link>
         </Button>
         <Badge variant="outline" className="hidden font-mono text-[11px] sm:inline-flex">
           env: {APP_CONFIG.environment}

@@ -33,6 +33,7 @@ services:
       AGENTFLOW_REQUIRE_PGVECTOR_FOR_READINESS: "true"
       AGENTFLOW_LOG_FORMAT: json
       AGENTFLOW_ALLOW_REGISTRATION: ${AGENTFLOW_ALLOW_REGISTRATION:-false}
+      AGENTFLOW_LOCAL_REGISTRATION: ${AGENTFLOW_LOCAL_REGISTRATION:-false}
     ports:
       - "127.0.0.1:8000:8000"
 
@@ -53,6 +54,7 @@ services:
       AGENTFLOW_OLLAMA_BASE_URL: ${AGENTFLOW_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       AGENTFLOW_LOG_FORMAT: json
       AGENTFLOW_ALLOW_REGISTRATION: ${AGENTFLOW_ALLOW_REGISTRATION:-false}
+      AGENTFLOW_LOCAL_REGISTRATION: ${AGENTFLOW_LOCAL_REGISTRATION:-false}
     healthcheck:
       test: ["CMD-SHELL", "python -c 'import os, signal; os.kill(1, 0)'"]
       interval: 30s

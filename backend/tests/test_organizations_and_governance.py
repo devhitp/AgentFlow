@@ -258,7 +258,7 @@ def test_migration_0011_roundtrip_and_downgrade_guard(tmp_path: Path) -> None:
         async with engine.begin() as conn:
             assert (
                 await conn.execute(text("SELECT version_num FROM alembic_version"))
-            ).scalar_one() == "0012_audit_log_trigger_and_composite_fks"
+            ).scalar_one() == "0013_create_revoked_tokens_table"
             await conn.execute(
                 text("INSERT INTO organizations (id, name, slug) VALUES (:id, 'Org', 'org-1')"),
                 {"id": str(uuid4())},

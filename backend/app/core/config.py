@@ -75,6 +75,14 @@ class Settings(BaseSettings):
         description="Whether public user registration is enabled. "
         "Fail-closed: false by default; must be explicitly enabled.",
     )
+    local_registration: bool = Field(
+        default=False,
+        description=(
+            "Opt-in to allow public registration while environment=production. "
+            "This is an explicit local-development override, not a production "
+            "setting; it is only honored together with allow_registration=true."
+        ),
+    )
     auth_rate_limit_max_attempts: int = Field(
         default=10,
         ge=1,
@@ -277,6 +285,17 @@ class Settings(BaseSettings):
                 "AGENTFLOW_EVAL_RUN_TIMEOUT_SECONDS must be >= AGENTFLOW_EVAL_CASE_TIMEOUT_SECONDS"
             )
         if self.environment == "production":
+            # Explicit local opt-in is permitted only when the operator also sets
+            # the dedicated local override; the plain flag alone stays rejected
+            # so a production deployment cannot be silently switched to public
+            # sign-up by a single variable.
+            if self.allow_registration and not self.local_registration:
+                raise ValueError(
+                    "AGENTFLOW_ALLOW_REGISTRATION must be false in production; "
+                    "public registration requires AGENTFLOW_ALLOW_REGISTRATION=true "
+                    "together with AGENTFLOW_LOCAL_REGISTRATION=true, or an explicit "
+                    "local override."
+                )
             if self.debug:
                 raise ValueError("AGENTFLOW_DEBUG must be false when environment=production")
             if not self.cors_origins or any(o == "*" for o in self.cors_origins):
@@ -290,11 +309,6 @@ class Settings(BaseSettings):
             ):
                 raise ValueError(
                     "AGENTFLOW_JWT_SECRET_KEY appears to be a placeholder value in production"
-                )
-            if self.allow_registration:
-                raise ValueError(
-                    "AGENTFLOW_ALLOW_REGISTRATION must be false in production; "
-                    "public registration requires AGENTFLOW_ALLOW_REGISTRATION=false"
                 )
         return self
 

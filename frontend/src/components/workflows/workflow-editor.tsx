@@ -602,7 +602,7 @@ function WorkflowEditorInner({
       : null;
 
   return (
-    <div className="flex h-[calc(100vh-7.5rem)] min-h-[620px] flex-col overflow-hidden rounded-lg border border-border bg-card shadow-sm">
+    <div className="relative flex h-[calc(100vh-7.5rem)] min-h-[620px] flex-col overflow-hidden rounded-lg border border-border bg-card shadow-sm">
       <WorkflowToolbar
         workflowId={workflowId}
         workflowName={workflowName}

@@ -15,8 +15,8 @@ export default function AgentsPage() {
               Agents
             </h1>
             <p className="max-w-2xl text-sm text-muted-foreground">
-              Create and configure reusable AI agent definitions. Execution and local LLM
-              inference arrive in Sprint 3.
+              Create and configure reusable AI agent definitions with Ollama provider
+              support and execution history.
             </p>
           </div>
           <Button asChild size="sm" className="w-fit">

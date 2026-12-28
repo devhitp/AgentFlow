@@ -32,8 +32,8 @@ export function RecentActivityPanel() {
             No execution activity yet
           </p>
           <p className="mt-1 max-w-sm text-xs leading-relaxed text-muted-foreground">
-            Agent registration and workflow execution are scheduled for later
-            sprints. This feed remains empty until real run events are emitted.
+            This feed populates when agents are executed and workflows are
+            run. No activity has been recorded yet.
           </p>
         </div>
       </CardContent>

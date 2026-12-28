@@ -38,6 +38,7 @@ REQUIRED_TABLES: tuple[str, ...] = (
     "organizations",
     "organization_members",
     "audit_logs",
+    "revoked_tokens",
 )
 
 

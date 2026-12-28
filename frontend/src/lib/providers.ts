@@ -14,7 +14,7 @@ export const PROVIDER_OPTIONS: readonly ProviderOption[] = [
     label: "Ollama",
     defaultModel: "llama3.2",
     suggestedModels: ["llama3.2", "qwen2.5-coder", "mistral", "deepseek-r1"],
-    description: "Local LLM runtime (no API keys required; inference arrives in Sprint 3).",
+    description: "Local LLM runtime via Ollama at http://127.0.0.1:11434 — no API keys required.",
   },
 ] as const;
 

@@ -132,8 +132,8 @@ export function AgentForm({
         <CardHeader>
           <CardTitle>Identity & Prompt</CardTitle>
           <CardDescription>
-            Define the agent&apos;s role and behavior instructions. Execution arrives in a later
-            sprint.
+            Define the agent&apos;s role and behavior instructions. Execution is available via
+            the Playground and Workflow builder.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">

@@ -7,32 +7,32 @@ import { SummaryCard } from "@/components/dashboard/summary-card";
 import { AppShell } from "@/components/layout/app-shell";
 import type { SummaryCardData } from "@/types/navigation";
 
-const SUMMARY_PLACEHOLDERS: SummaryCardData[] = [
+const SUMMARY_CARDS: SummaryCardData[] = [
   {
     id: "agents",
     title: "Agents",
     value: "—",
-    statusLabel: "Sprint 2",
+    statusLabel: "Ready",
     description:
-      "No agent registry connected yet. Agent configuration and versioning will be added in Sprint 2.",
+      "Agent registry with owner-scoped CRUD, Ollama provider config, and execution history.",
     icon: Bot,
   },
   {
     id: "workflows",
     title: "Workflows",
     value: "—",
-    statusLabel: "Sprint 5",
+    statusLabel: "Ready",
     description:
-      "No orchestration graphs defined yet. LangGraph-backed multi-agent workflows arrive in Sprint 5.",
+      "LangGraph-backed multi-agent workflows with conditional routing, parallel fan-out, and approvals.",
     icon: Workflow,
   },
   {
     id: "evaluations",
     title: "Evaluations",
     value: "—",
-    statusLabel: "Sprint 9",
+    statusLabel: "Ready",
     description:
-      "No evaluation suites configured yet. Automated benchmarking and run comparisons arrive in Sprint 9.",
+      "Automated benchmarking with 12 deterministic evaluators, LLM judge, and regression comparisons.",
     icon: FlaskConical,
   },
 ];
@@ -43,15 +43,15 @@ export default function OverviewPage() {
       <div className="space-y-6">
         <OverviewHeader
           title="Overview"
-          description="Workspace foundation for AgentFlow. Core services are scaffolded and ready for incremental feature sprints."
-          statusLabel="Sprint 0 · Project Foundation"
+          description="AgentFlow V1.0.0 — AI agent management and orchestration platform. Create, configure, execute, and evaluate intelligent agents and multi-agent workflows."
+          statusLabel="V1.0.0 · Released"
         />
 
         <section
-          aria-label="Platform summary placeholders"
+          aria-label="Platform summary"
           className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
         >
-          {SUMMARY_PLACEHOLDERS.map((item) => (
+          {SUMMARY_CARDS.map((item) => (
             <SummaryCard key={item.id} item={item} />
           ))}
         </section>
