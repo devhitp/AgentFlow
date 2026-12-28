@@ -1,0 +1,70 @@
+name: Bug Report
+description: File a bug report for AgentFlow
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug in AgentFlow. Please provide as much detail as possible.
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Which version of AgentFlow are you running? (e.g., master commit SHA, v1.0.0)
+      placeholder: master 2c97c11
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Operating System
+      description: e.g., Windows 11, macOS 15, Ubuntu 22.04
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What happened? What did you expect to happen?
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      description: Steps to reproduce the behavior.
+      placeholder: |
+        1. Start Ollama with phi3:mini and nomic-embed-text
+        2. Run `npm run dev` in frontend/
+        3. Navigate to /agents
+        4. ...
+    validations:
+      required: true
+
+  - type: input
+    id: backend-url
+    attributes:
+      label: Backend URL
+      description: e.g., http://127.0.0.1:8000
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Log Output
+      description: Please copy and paste any relevant log output. Do not include secrets.
+      render: shell
+
+  - type: checkboxes
+    id: security
+    attributes:
+      label: Is this a security vulnerability?
+      options:
+        - label: I believe this is a security vulnerability
+          description: If checked, please report privately via GitHub security advisories instead of this public issue.

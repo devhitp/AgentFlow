@@ -1,0 +1,43 @@
+name: Feature Request
+description: Suggest an idea for AgentFlow
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for suggesting a feature for AgentFlow. Please keep requests scoped to the existing architecture (FastAPI + LangGraph backend, Next.js frontend, Ollama local LLM).
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Opportunity
+      description: What problem would this feature solve, or what capability is missing?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposed
+    attributes:
+      label: Proposed Solution
+      description: Describe the desired behavior and any API/UI changes.
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any other approaches you've considered.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope check
+      options:
+        - label: I understand AgentFlow does not auto-download Ollama models.
+          required: true
+        - label: I understand AgentFlow is local-first and single-instance by design.
+          required: true
