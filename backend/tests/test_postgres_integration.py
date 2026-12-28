@@ -23,14 +23,14 @@ import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DatabaseError, IntegrityError
 
 from alembic import command
 from app.core.config import Settings
 from app.core.security import hash_password
 from app.db.session import REQUIRED_TABLES, DatabaseManager
-from app.main import create_app
 from app.knowledge.retrieval import PgVectorRetrievalRepository
+from app.main import create_app
 from app.models import (
     DocumentChunk,
     EvaluationCase,
@@ -1021,7 +1021,7 @@ async def test_pg_concurrent_last_owner_demotion_preserves_at_least_one_owner(
         org_id = owner.id  # placeholder, will be set below
 
     # Create the organization via the API so membership is consistent.
-    app = create_app(settings=_pg_settings(str(pg_db.engine.url)))
+    create_app(settings=_pg_settings(str(pg_db.engine.url)))
 
     async def demote_solo_owner(worker_id: str) -> str:
         """Each worker runs its own transaction against the same live app state."""
@@ -1101,7 +1101,7 @@ async def test_pg_concurrent_last_owner_removal_preserves_at_least_one_owner(
         await session.commit()
         user_id_a, user_id_b = owner.id, other.id
 
-    app = create_app(settings=_pg_settings(str(pg_db.engine.url)))
+    create_app(settings=_pg_settings(str(pg_db.engine.url)))
 
     async def remove_solo_owner(worker_id: str) -> str:
         async with pg_db.session_factory() as session:
@@ -1198,7 +1198,9 @@ async def test_pg_concurrent_evaluation_lease_recovery(pg_db: DatabaseManager) -
         assert refreshed.worker_id is None
 
 
-async def test_pg_audit_log_append_only_trigger_blocks_update_and_delete(pg_db: DatabaseManager) -> None:
+async def test_pg_audit_log_append_only_trigger_blocks_update_and_delete(
+    pg_db: DatabaseManager,
+) -> None:
     """UPDATE and DELETE on audit_logs must be rejected at the DB layer."""
     async with pg_db.engine.begin() as conn:
         await conn.execute(
@@ -1233,7 +1235,7 @@ async def test_pg_audit_log_append_only_trigger_blocks_update_and_delete(pg_db: 
         "UPDATE audit_logs SET action = 'tampered' WHERE action = 'organization_deleted'",
         "DELETE FROM audit_logs WHERE action = 'organization_deleted'",
     ):
-        with pytest.raises(Exception):
+        with pytest.raises(DatabaseError):
             async with pg_db.engine.begin() as conn:
                 await conn.execute(text(bad_sql))
 
@@ -1311,7 +1313,8 @@ async def test_pg_composite_owner_scoped_fks_block_cross_owner_rows(pg_db: Datab
                 "(id, workflow_id, owner_id, status, input_json, total_nodes, completed_nodes, "
                 "attempt_count, max_attempts, created_at, updated_at) "
                 "VALUES (:id, :workflow_id, :owner_id, :status, CAST(:input_json AS json), "
-                ":total_nodes, :completed_nodes, :attempt_count, :max_attempts, :created_at, :updated_at)"
+                ":total_nodes, :completed_nodes, :attempt_count, :max_attempts, "
+                ":created_at, :updated_at)"
             ),
             {
                 "id": ex_id,
@@ -1339,7 +1342,8 @@ async def test_pg_composite_owner_scoped_fks_block_cross_owner_rows(pg_db: Datab
             "(id, workflow_id, owner_id, status, input_json, total_nodes, completed_nodes, "
             "attempt_count, max_attempts, created_at, updated_at) "
             "VALUES (:id, :workflow_id, :owner_id, :status, CAST(:input_json AS json), "
-            ":total_nodes, :completed_nodes, :attempt_count, :max_attempts, :created_at, :updated_at)",
+            ":total_nodes, :completed_nodes, :attempt_count, :max_attempts, "
+            ":created_at, :updated_at)",
             {
                 "id": uuid4(),
                 "workflow_id": wf_id,
@@ -1372,7 +1376,8 @@ async def test_pg_composite_owner_scoped_fks_block_cross_owner_rows(pg_db: Datab
         (
             "INSERT INTO agent_executions "
             "(id, agent_id, owner_id, input_message, model_name, provider, status, created_at) "
-            "VALUES (:id, :agent_id, :owner_id, :input_message, :model_name, :provider, :status, :created_at)",
+            "VALUES (:id, :agent_id, :owner_id, :input_message, :model_name, :provider, "
+            ":status, :created_at)",
             {
                 "id": uuid4(),
                 "agent_id": agent_id,
@@ -1386,5 +1391,5 @@ async def test_pg_composite_owner_scoped_fks_block_cross_owner_rows(pg_db: Datab
         ),
     )
     for sql, params in bad_cases:
-        with pytest.raises(Exception):
+        with pytest.raises(IntegrityError):
             await insert_bad_row(sql, params)
